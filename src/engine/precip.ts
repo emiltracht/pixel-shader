@@ -257,7 +257,9 @@ function lightMap(data: Uint32Array, w: number, h: number): LightMap {
   if (hi - lo > 1) for (let p = 0; p < n; p++) painted[p] = Math.min(1, Math.max(0, (lum[p] - lo) / (hi - lo)));
 
   // Lamps: the brightest few percent, and well above the picture's middle.
-  const lamp = new Float32Array(n), lampTint = new Float32Array(n * 3), weight = new Float32Array(n);
+  // (In doubles: every lamp adds to thousands of pixels, and rounding each sum
+  // is most of the work where there's no hardware for it, as in the extension.)
+  const lamp = new Float64Array(n), lampTint = new Float64Array(n * 3), weight = new Float64Array(n);
   const sorted = new Float32Array(n);
   for (let p = 0; p < n; p++) sorted[p] = val(data[p]);
   sorted.sort();

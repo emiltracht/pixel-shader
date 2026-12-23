@@ -9,7 +9,7 @@ import { useStore } from "../store";
 import { cn } from "../ui/primitives";
 import type { GraphFrame } from "../engine/sockets";
 import { ChevronIcon, CloseIcon, DiceIcon, EyeIcon, EyeOffIcon, PlusIcon, UnfoldIcon } from "../ui/icons";
-import { formatValue } from "./Inspector";
+import { formatValue } from "../zoneUI";
 import { BOX, PORT_LABEL, addSignal, betweenOf, betweenPatch, disconnect, patchFrame, patchNode, portsOf, removeNodes, socketSpan, spanAt, spanOf, titleOf, toggleFold, unfoldInto, useNodesUI } from "./nodesUI";
 import { type Ctx, useCtx, capture, Num, Scrub, Pick, Spark, Plot, NoSignal, fmt, MapThumb, CurveEdit, MapPaint } from "./NodeParts";
 import { GROUP_COLOR } from "./NodeMenus";

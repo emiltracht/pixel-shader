@@ -1,6 +1,8 @@
 // npm test bundles the suites in one go and runs them side by side: on four
 // or more cores the engine checks in two halves next to the bridge and the
 // Aseprite export checks, while the stats and unit checks run in this process.
+// The engine compiled for the extension is compared with the web app's
+// alongside (test-native.ts), and its window is used in Aseprite after that.
 // Output stays in suite order.
 //   SHARDS=1 npm test          the engine checks in one process
 //   npm test -- --quick        while working: loop length and compile keys on
@@ -22,13 +24,13 @@ const outdir = "scripts/.test-out";
 const bundleStarted = performance.now();
 rmSync(outdir, { recursive: true, force: true });
 await build({
-  entryPoints: ["test-engine", "test-bridge", "test-ase-export", "test-stats", "test-unit"].map((name) => `scripts/${name}.ts`),
+  entryPoints: ["test-engine", "test-bridge", "test-ase-export", "test-stats", "test-unit", "test-native", "test-window"].map((name) => `scripts/${name}.ts`),
   bundle: true,
   splitting: true,
   platform: "node",
   format: "esm",
   packages: "external",
-  external: ["./scripts/build-extension.mjs"],
+  external: ["./scripts/build-extension.mjs", "./scripts/lua/compile.mjs"],
   outdir,
   outExtension: { ".js": ".mjs" },
   logLevel: "warning",
@@ -57,13 +59,15 @@ const runLocal = async (label, script) => {
   }
 };
 const engine = Array.from({ length: shards }, (_, i) => runChild(`engine ${i + 1}/${shards}`, "test-engine", { SHARDS: String(shards), SHARD: String(i), ...focus }, engineFlags));
+const native = Array.from({ length: shards }, (_, i) => runChild(`extension engine ${i + 1}/${shards}`, "test-native", { SHARDS: String(shards), SHARD: String(i), ...focus }));
 const side = [runChild("bridge", "test-bridge"), runChild("ase export", "test-ase-export")];
 // The bridge and export checks finish first; these then take the core they free.
 await Promise.all(side);
+const window = runChild("extension window", "test-window", quick || only ? { QUICK: "1" } : {});
 const local = [await runLocal("stats", "test-stats"), await runLocal("unit", "test-unit")];
 
 const failed = [];
-for (const pending of [...engine, ...side, ...local]) {
+for (const pending of [...engine, ...native, ...side, window, ...local]) {
   const { label, code, out, seconds } = await pending;
   console.log(`\n── ${label} (${seconds.toFixed(3)} s) ${"─".repeat(40)}`);
   process.stdout.write(out);

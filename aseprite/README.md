@@ -1,15 +1,48 @@
 # Pixel Shader for Aseprite
 
-Animate a sprite without leaving your Aseprite file behind:
+Install `pixel-shader.aseprite-extension` (download it from the app's start
+screen; in Aseprite: *Edit › Preferences › Extensions › Add Extension*).
+It adds two ways to animate a sprite, both under *Edit › FX*. They save the
+same animation, so what you made in one opens in the other.
 
-1. Install `pixel-shader.aseprite-extension` (download it from the app's
-   start screen; in Aseprite: *Edit › Preferences › Extensions › Add
-   Extension*).
-2. In Aseprite, *Edit › FX › Animate with Pixel Shader…* opens the app
+**Pixel Shader** is a window inside Aseprite. It works offline and never
+sends or opens anything.
+
+1. Pick a layer in the list and click **Add** to choose an animation or a
+   preset.
+2. Paint where it goes, right on the preview while it plays. Something
+   selected in Aseprite already? Then **Add** reads **Selection** and takes
+   that instead.
+3. Set it in the panel on the right, and click **Write to Sprite**.
+
+The tools, with the web app's shortcuts:
+
+| Tool | Key | |
+| --- | --- | --- |
+| Select | V | Click a zone in the picture, on any layer. Click beside the art, or press Escape, to select nothing and just watch. Cmd or Ctrl-click picks a layer. |
+| Brush, eraser | B, E | `[` and `]` or Ctrl and the wheel change the size. The right button or Alt erases with any of these tools. |
+| Magic wand | W | An object or a colour. Rest the pointer to see what it would pick. |
+| Rectangle, lasso | M, Q | |
+| Mark | K | The pieces a zone splits into, or the tree, ground or ledges it uses. |
+| Eyedropper | I | The zone's colour, from the art. |
+| Move the picture | H | Or hold Space, or drag with the middle button. The wheel zooms, F fits. |
+
+- **Layers.** The list has every layer and group with its zones. The eye hides
+  one in the preview only, the icon at the right of a group animates the
+  group as one layer, and a dot marks layers that move.
+- **Keyframes.** The diamond beside a setting sets a key at the frame shown.
+  Its keys then have a lane under the preview: drag them, click one to choose how
+  it leaves, and press Delete to take it away.
+- **Looking.** S plays the selected zone alone, `\` held shows your art as it was, O shows the
+  zones and P how one is split. Enter or a tap of Space plays and pauses, `,` and `.` step.
+
+**Pixel Shader in Browser or App** opens the same sprite on the website or in the desktop app, which also have nodes:
+
+1. The command opens the app
    with the sprite and all its layers: the desktop app when it's running,
    otherwise your browser. A small Pixel Shader
    window stays open in Aseprite while you work.
-3. Animate, then click **Export to Aseprite**.
+2. Animate, then click **Export to Aseprite**.
 
 The file then holds:
 
@@ -31,8 +64,8 @@ loop; later frames are only removed if they hold nothing but copies of
 frame 1 (otherwise they stay and a "Pixel Shader loop" tag marks the loop).
 
 **Reopening.** All zones and settings are saved on the Source group.
-Running the command again offers *Continue editing* (or *Start over*); the
-next export replaces the animated layers, and a layer you stopped animating
+The window inside Aseprite picks them up when it opens; the app's command
+offers *Continue editing* (or *Start over*). The next export replaces the animated layers, and a layer you stopped animating
 shows again. The app always reads your own layers, never the animated
 ones: edit the art there. Layers keep their identity through renames and
 reordering. A layer you moved (same pixels, new place, or a resized
@@ -49,7 +82,7 @@ you painted on those copies, the extension notices when you run the command
 and offers to copy the changes into your own layers first, since that's
 where the app reads the art.
 
-**Animating part of the sprite.** Select pixels in Aseprite (marquee,
+**Animating part of the sprite in the app.** Select pixels in Aseprite (marquee,
 lasso, magic wand…) before running the command, and only those pixels
 animate: everything outside the selection stays exactly as drawn in every
 frame, in the preview and in the export. A dashed line on the canvas shows
@@ -57,7 +90,7 @@ the selection and **Selection only** next to the timing turns it off.
 It's saved with the animation, so reopening without a selection keeps it;
 a new selection replaces it. *Send art again* sends the current selection.
 
-**Privacy.** Aseprite and the browser meet at a small relay
+**Privacy.** The window inside Aseprite uses no network. For the app, Aseprite and the browser meet at a small relay
 ([`relay/`](../relay/), a Cloudflare Worker). Everything is end-to-end encrypted with
 ChaCha20-Poly1305 under a key made fresh for each session; the key only
 travels inside the address fragment the extension opens on your machine
@@ -79,6 +112,6 @@ in Source but can't be animated.
 environment. The build bakes the app and relay addresses into the
 extension it offers for download; the copy in `aseprite/pixel-shader/`
 uses the local ones in its `config.lua`. *Edit › FX › Pixel Shader
-Settings…* only picks the desktop app, the browser, or the app while it's
+Settings* only picks the desktop app, the browser, or the app while it's
 running: no other address, so nobody can be talked into sending their art
 somewhere else.

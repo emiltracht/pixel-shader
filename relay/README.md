@@ -73,4 +73,4 @@ npm run dev            # relay on http://127.0.0.1:8787
 and `VITE_RELAY_URL=http://127.0.0.1:8787` in the app's `.env.local`. The
 extension straight from `aseprite/pixel-shader/` uses
 `http://localhost:5173` and `http://127.0.0.1:8787` (its `config.lua`); pick
-*Browser* in *Edit › FX › Pixel Shader Settings…*.
+*Browser* in *Edit › FX › Pixel Shader Settings*.

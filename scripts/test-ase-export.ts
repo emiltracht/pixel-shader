@@ -1,4 +1,5 @@
 import { pathToFileURL } from "node:url";
+import { findAseprite } from "./find-aseprite";
 import { groupedChecks } from "./test-checks";
 // The .aseprite export, read back by the app's own reader and, when it's
 // installed, opened in Aseprite in batch mode:
@@ -10,8 +11,8 @@ import { groupedChecks } from "./test-checks";
 // - repeats are linked cels, frame lengths add up to the loop, a Loop tag
 // Aseprite checks are skipped when it isn't installed (set ASEPRITE to its binary).
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseAse } from "../src/ase";
 import { docToAse, frameDurations, writeAse } from "../src/aseWrite";
@@ -259,15 +260,7 @@ report("exact and fractional frame durations");
 }
 
 // ---- in Aseprite
-const bin = [
-  process.env.ASEPRITE,
-  join(homedir(), ".local/bin/aseprite"),
-  "/usr/local/bin/aseprite",
-  "/usr/bin/aseprite",
-  join(homedir(), "Library/Application Support/Steam/steamapps/common/Aseprite/Aseprite.app/Contents/MacOS/aseprite"),
-  "/Applications/Aseprite.app/Contents/MacOS/aseprite",
-  "C:/Program Files/Aseprite/Aseprite.exe",
-].find((p) => p && existsSync(p));
+const bin = findAseprite();
 if (!bin) {
   console.log("aseprite export: Aseprite not found, checks in Aseprite skipped (set ASEPRITE=/path/to/aseprite)");
 } else {

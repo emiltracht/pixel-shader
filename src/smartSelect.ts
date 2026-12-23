@@ -61,23 +61,20 @@ function getFeatures(img: PixelImage): Features {
   // lines up to two pixels thick.
   const wall = new Uint8Array(n);
   const at = (x: number, y: number) => (x < 0 || y < 0 || x >= w || y >= h ? -1 : y * w + x);
-  for (let y = 0; y < h; y++) {
-    for (let x = 0; x < w; x++) {
-      const p = y * w + x;
-      if (A(data[p]) === 0) continue;
-      outer: for (const [dx, dy] of [[1, 0], [0, 1], [1, 1], [1, -1]]) {
-        for (const [a1, a2] of [[1, 1], [1, 2], [2, 1]]) {
-          const a = at(x - dx * a1, y - dy * a1);
-          const c = at(x + dx * a2, y + dy * a2);
-          if (a < 0 || c < 0 || A(data[a]) === 0 || A(data[c]) === 0) continue;
-          if (L[p] <= L[a] - 14 && L[p] <= L[c] - 14) {
-            wall[p] = 1;
-            break outer;
-          }
-        }
+  const outlined = (x: number, y: number) => {
+    const p = y * w + x;
+    if (A(data[p]) === 0) return false;
+    for (const [dx, dy] of [[1, 0], [0, 1], [1, 1], [1, -1]]) {
+      for (const [a1, a2] of [[1, 1], [1, 2], [2, 1]]) {
+        const a = at(x - dx * a1, y - dy * a1);
+        const c = at(x + dx * a2, y + dy * a2);
+        if (a < 0 || c < 0 || A(data[a]) === 0 || A(data[c]) === 0) continue;
+        if (L[p] <= L[a] - 14 && L[p] <= L[c] - 14) return true;
       }
     }
-  }
+    return false;
+  };
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (outlined(x, y)) wall[y * w + x] = 1;
   features = { img, L, C, H, wall };
   return features;
 }
@@ -121,7 +118,7 @@ function flood(img: PixelImage, seed: number): Flood {
   const limit = Math.floor(n * 0.6);
   key[seed] = 0;
   heap.push(0, seed);
-  while (heap.size > 0 && count < limit) {
+  while (heap.size() > 0 && count < limit) {
     const k = heap.topKey();
     const p = heap.pop();
     if (done[p]) continue;
@@ -205,7 +202,9 @@ export function objectAt(img: PixelImage, x: number, y: number, tolerance: numbe
   let cut: number;
   let used: number;
   if (tolerance === null) {
-    ({ cut, tolerance: used } = autoCut(fl, w * h));
+    const auto = autoCut(fl, w * h);
+    cut = auto.cut;
+    used = auto.tolerance;
   } else {
     cut = 0;
     while (cut < fl.count && fl.keys[cut] <= tolerance) cut++;
@@ -270,7 +269,7 @@ const DIRS: [number, number][] = [[1, 0], [-1, 0], [0, 1], [0, -1]];
 class Heap {
   private k: number[] = [];
   private v: number[] = [];
-  get size() {
+  size() {
     return this.k.length;
   }
   topKey() {

@@ -105,6 +105,7 @@ local M = {
   ask = function(lines, buttons) asked[#asked + 1] = { lines = lines, buttons = buttons }; return answer end,
   log = function(s) log[#log + 1] = s end,
 }
+M.common = load(SRC.common)()(M)
 local Link = load(SRC.link)()(M)
 
 local function check(ok, what) if not ok then report("fail", what) end end

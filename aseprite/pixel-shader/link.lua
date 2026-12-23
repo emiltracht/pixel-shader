@@ -1,34 +1,12 @@
--- One "Animate with Pixel Shader" session: a small window in Aseprite that
+-- One "Pixel Shader in Browser or App" session: a small window in Aseprite that
 -- stays connected while you animate in the browser, and writes each export
 -- into the sprite.
 
 return function(M)
   local C, W, SP, config = M.crypto, M.wire, M.sprite, M.config
+  local random, hex, ask, spriteOpen = M.common.random, M.common.hex, M.common.ask, M.common.spriteOpen
   local Link = {}
   local current
-
-  -- Secure random bytes from the system (never a fallback that isn't).
-  local function random(n)
-    local f = io.open("/dev/urandom", "rb")
-    if f then
-      local s = f:read(n)
-      f:close()
-      if s and #s == n then return s end
-    end
-    if app.os.windows then
-      local cmd = 'powershell -NoProfile -Command "$b=New-Object byte[] ' .. n ..
-        ';[Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b);[BitConverter]::ToString($b)"'
-      local p = io.popen(cmd)
-      if p then
-        local hex = (p:read("a") or ""):gsub("[^%x]", "")
-        p:close()
-        if #hex == n * 2 then return (hex:gsub("..", function(h) return string.char(tonumber(h, 16)) end)) end
-      end
-    end
-    error("no secure random source on this system")
-  end
-
-  local function hex(s) return (s:gsub(".", function(c) return string.format("%02x", c:byte()) end)) end
 
   -- An http(s) address with nothing a shell would read as syntax: the URL
   -- goes through os.execute below.
@@ -115,25 +93,6 @@ return function(M)
     return (prefs.openIn == "app" or prefs.openIn == "browser") and prefs.openIn or "auto"
   end
 
-  local function spriteOpen(sprite)
-    for _, s in ipairs(app.sprites) do
-      if s == sprite then return true end
-    end
-    return false
-  end
-
-  local function ask(title, lines, buttons)
-    if M.ask then return M.ask(lines, buttons) end -- tests
-    local dlg = Dialog { title = title }
-    for _, l in ipairs(lines) do dlg:label { text = l }:newrow() end
-    local picked
-    for i, b in ipairs(buttons) do
-      dlg:button { id = "b" .. i, text = b, focus = i == 1, onclick = function() picked = i; dlg:close() end }
-    end
-    dlg:show { wait = true }
-    return picked
-  end
-
   function Link.stop()
     if current then current.close() end
   end
@@ -178,24 +137,7 @@ return function(M)
       fresh = choice == 2
     end
 
-    -- Art painted on the still copies older exports put in Anim: the app
-    -- only reads Source, so offer to move it there first.
-    local edits = SP.stillEdits(sprite)
-    if #edits > 0 then
-      local names = {}
-      for i = 1, math.min(#edits, 4) do names[i] = edits[i].anim.name end
-      local list = table.concat(names, ", ") .. (#edits > 4 and ", …" or "")
-      local choice = ask("Pixel Shader", {
-        "Some layers were painted on in Anim, not in Source (" .. list .. ").",
-        "Pixel Shader reads your art from Source, and only animated layers get a copy now.",
-        "Copy those changes into Source?",
-      }, { "Copy into Source", "Leave Source as it is", "Cancel" })
-      if choice ~= 1 and choice ~= 2 then return end
-      if choice == 1 then
-        app.sprite = sprite
-        app.transaction("Pixel Shader: copy edits into Source", function() SP.copyIntoSource(sprite, edits) end)
-      end
-    end
+    if not M.common.takeEdits(sprite) then return end
     Link.stop()
 
     -- One draw (on Windows, each one runs PowerShell): the session id, its key,
@@ -280,18 +222,10 @@ return function(M)
       end
       app.sprite = sprite
       local keep = dlg.data.keep
-      local edited = SP.handEdits(sprite)
-      if #edited > 0 and not keep then
-        local list = table.concat(edited, ", ", 1, math.min(#edited, 4)) .. (#edited > 4 and ", …" or "")
-        local choice = ask("Pixel Shader", {
-          "Animated layers were painted on since the last export (" .. list .. ").",
-          "Replacing it loses those changes.",
-        }, { "Replace", "Keep them, hidden, as (previous)", "Cancel" })
-        if choice ~= 1 and choice ~= 2 then
-          applied(false, "cancelled in Aseprite")
-          return status("Export cancelled.")
-        end
-        keep = choice == 2
+      keep = M.common.keepPrevious(sprite, keep)
+      if keep == nil then
+        applied(false, "cancelled in Aseprite")
+        return status("Export cancelled.")
       end
       status("Writing the animation…")
       local tree = SP.sourceTree(sprite)

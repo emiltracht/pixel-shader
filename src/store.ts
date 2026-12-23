@@ -340,13 +340,13 @@ export function playhead(s: { frame: number; settings: SceneSettings }) {
   return s.frame / frameCount(s.settings);
 }
 
-function nextZoneId(zones: Zone[]) {
+export function nextZoneId(zones: Zone[]) {
   const used = new Set(zones.map((z) => z.id));
   for (let i = 1; i < 256; i++) if (!used.has(i)) return i;
   return -1;
 }
 
-function zoneName(zones: Zone[], behaviour: BehaviourId, label?: string) {
+export function zoneName(zones: Zone[], behaviour: BehaviourId, label?: string) {
   const base = label ?? getBehaviour(behaviour).label;
   const same = zones.filter((z) => z.name === base || z.name.startsWith(base + " ")).length;
   return same === 0 ? base : `${base} ${same + 1}`;
@@ -357,7 +357,7 @@ const STAR_DEFAULT = "#f4f6ff";
 const SHINE_DEFAULT = "#ffffff";
 const LEAF_DEFAULT = "#e0913a";
 const RAIN_DEFAULT = "#9fc4e8";
-const defaultColour = (b: BehaviourId) =>
+export const defaultColour = (b: BehaviourId) =>
   b === "stars" ? STAR_DEFAULT : b === "shine" || b === "sparkle" ? SHINE_DEFAULT : b === "falling" ? LEAF_DEFAULT : b === "rain" ? RAIN_DEFAULT : b === "snow" ? SHINE_DEFAULT : PARTICLE_DEFAULT;
 
 let tabSeq = 0;
@@ -482,14 +482,6 @@ export const useStore = create<State>((set, get) => {
 
   const mapZone = (id: number, fn: (z: Zone) => Zone) =>
     set({ zones: get().zones.map((z) => (z.id === id ? fn(z) : z)) });
-
-  /** Clipped effects left with nothing below to clip onto become ordinary ones again. */
-  const releaseOrphans = (list: Zone[]) => {
-    const zones = list.map((z, i) => (isClipped(z) && !clipBase(list, i) ? { ...z, params: { ...z.params, clip: 0 } } : z));
-    // A stack that no longer holds (base gone, moved away, can't carry) is let go.
-    const bases = stackBases(zones);
-    return zones.map((z, i) => (z.on !== undefined && !bases[i] ? unstacked(z) : z));
-  };
 
   /** Put a tab's state into the store (the outgoing one must be stashed first). */
   const show = (id: string, t: TabState) => {
@@ -1513,6 +1505,13 @@ export function stackBlock(zones: Zone[], id: number): Set<number> {
   return ids;
 }
 
+/** Zones after a change of order or mode: a clip or a stack that no longer holds (base gone, moved away, can't carry) is let go. */
+export function releaseOrphans(list: Zone[]) {
+  const zones = list.map((z, i) => (isClipped(z) && !clipBase(list, i) ? { ...z, params: { ...z.params, clip: 0 } } : z));
+  const bases = stackBases(zones);
+  return zones.map((z, i) => (z.on !== undefined && !bases[i] ? unstacked(z) : z));
+}
+
 /** Index right above `id` and everything on it: where a zone stacked on it goes. */
 function stackEnd(zones: Zone[], id: number): number {
   const block = stackBlock(zones, id);
@@ -1525,13 +1524,13 @@ function stackEnd(zones: Zone[], id: number): number {
  * Whether a pixel still belongs to a moving zone other than `except`, in the
  * shared map or in a mask of its own: if not, its piece mark goes.
  */
-function moverAt(s: Pick<Doc, "labels" | "fx" | "zones">, except: number): (p: number) => boolean {
+export function moverAt(s: Pick<Doc, "labels" | "fx" | "zones">, except: number): (p: number) => boolean {
   const planes = s.zones.filter((z) => z.id !== except && !isOverlay(z.behaviour) && s.fx[z.id]).map((z) => s.fx[z.id]);
   return (p) => (s.labels[p] !== 0 && s.labels[p] !== except) || planes.some((m) => m[p]);
 }
 
 /** A moving zone's own mask is going: the piece marks of pixels no other moving zone has go too. */
-function dropMarks(s: Pick<Doc, "labels" | "fx" | "zones" | "pieces">, id: number) {
+export function dropMarks(s: Pick<Doc, "labels" | "fx" | "zones" | "pieces">, id: number) {
   const plane = s.fx[id];
   const zone = s.zones.find((z) => z.id === id);
   if (!plane || !zone || isOverlay(zone.behaviour)) return;

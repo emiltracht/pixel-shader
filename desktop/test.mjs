@@ -162,7 +162,7 @@ function runLinkTest(token, nextToken) {
   const file = path(import.meta.dirname, "link-test.lua");
   if (lauxlib.luaL_loadbuffer(L, readFileSync(file), null, to_luastring("@link-test.lua")) !== lua.LUA_OK) throw new Error(lua.lua_tojsstring(L, -1));
   lua.lua_createtable(L);
-  for (const name of ["wire", "link"]) {
+  for (const name of ["wire", "common", "link"]) {
     lua.lua_pushstring(L, readFileSync(path(root, `aseprite/pixel-shader/${name}.lua`)));
     lua.lua_setfield(L, -2, to_luastring(name));
   }

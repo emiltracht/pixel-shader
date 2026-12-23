@@ -1,13 +1,38 @@
 // Packs aseprite/pixel-shader into public/pixel-shader.aseprite-extension (a
 // zip), with the app and relay addresses of this build baked into config.lua,
-// so the copy downloaded from the site works without any setup.
+// so the copy downloaded from the site works without any setup. The engine of
+// the window inside Aseprite is compiled from src/native/index.ts on the way.
 import JSZip from "jszip";
 import { readdirSync, readFileSync, writeFileSync, existsSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { compileLua } from "./lua/compile.mjs";
+import { decode } from "./png.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const src = join(root, "aseprite/pixel-shader");
+const icons = join(root, "src/assets/mode-icons");
+
+/** The drawn mode icons as Lua: Aseprite asks the user before a script may
+ * open a picture file, even its own, so they can't ship as PNGs. */
+function iconsLua() {
+  const rows = [];
+  for (const f of readdirSync(icons).sort()) {
+    if (!f.endsWith(".png")) continue;
+    const { w, h, px } = decode(readFileSync(join(icons, f)));
+    rows.push(`  ${f.slice(0, -4)} = { w = ${w}, h = ${h}, rgba = "${Buffer.from(px).toString("hex")}" },`);
+  }
+  return `return {\n${rows.join("\n")}\n}\n`;
+}
+
+/** Every file of the extension but config.lua, by its path in it. */
+export function extensionFiles() {
+  const files = new Map();
+  for (const f of readdirSync(src)) if (f !== "config.lua") files.set(f, readFileSync(join(src, f)));
+  files.set("engine.lua", Buffer.from(compileLua("src/native/index.ts").code));
+  files.set("icons.lua", Buffer.from(iconsLua()));
+  return files;
+}
 
 export async function buildExtension(outPath, envOverrides = {}, { compression = "DEFLATE" } = {}) {
   // .env files the way Vite reads them (only the two keys used here).
@@ -32,10 +57,7 @@ export async function buildExtension(outPath, envOverrides = {}, { compression =
   const lua = (s) => JSON.stringify(s); // a JSON string is a valid Lua string here
 
   const zip = new JSZip();
-  for (const f of readdirSync(src)) {
-    if (f === "config.lua") continue;
-    zip.file(f, readFileSync(join(src, f)));
-  }
+  for (const [f, data] of extensionFiles()) zip.file(f, data);
   zip.file("config.lua", `-- Built ${new Date().toISOString().slice(0, 10)}.\nreturn {\n  appUrl = ${lua(appUrl)},\n  relayUrl = ${lua(relayUrl)},\n  desktopRelay = ${lua(desktopRelay)},\n  version = ${lua(version)},\n}\n`);
   const out = outPath || join(root, "public/pixel-shader.aseprite-extension");
   const zipBytes = await zip.generateAsync({ type: "nodebuffer", compression });
