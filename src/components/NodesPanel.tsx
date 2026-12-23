@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  Background, BackgroundVariant, ReactFlow, ReactFlowProvider, SelectionMode, applyNodeChanges, getNodesBounds,
-  useNodesInitialized, useReactFlow, useStore as useFlowStore,
-  type Connection, type Edge, type FinalConnectionState, type Node, type NodeChange, type OnConnectEnd,
+  Background, BackgroundVariant, ReactFlow, ReactFlowProvider, SelectionMode, getNodesBounds,
+  useNodesInitialized, useReactFlow, useViewportStore,
+  type Connection, type Edge, type FinalConnectionState, type Node, type NodeChangeset, type OnConnectEnd,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import { getBehaviour } from "../engine/behaviours";
@@ -336,9 +336,9 @@ function Editor({ target, graph, boxData }: { target: Target; graph: ZoneGraph; 
   }, [graphNow, lift, rows, edgeSel, sel, target, insertAt, hoverEdge, flashEdge]);
 
   const mouseDrag = useRef(false);
-  const onNodesChange = useCallback((changes: NodeChange[]) => {
+  const onNodesChange = useCallback((changes: NodeChangeset) => {
     const before = nodesRef.current;
-    let next = applyNodeChanges(changes, before);
+    let next = changes.applyTo(before);
     const stillSel = next.filter((n) => n.selected && n.type === "src").map((n) => n.id);
     const moved = new Map<string, { x: number; y: number }>();
     for (const c of changes) {
@@ -953,7 +953,7 @@ function Editor({ target, graph, boxData }: { target: Target; graph: ZoneGraph; 
           setMenu({ kind: "add", x: e.clientX - r.left, y: e.clientY - r.top, flow: flow.screenToFlowPosition({ x: e.clientX, y: e.clientY }) });
         }}
         deleteKeyCode={null}
-        colorMode="dark"
+        forceColorMode="dark"
         minZoom={0.3}
         maxZoom={1.6}
         // The wheel is handled above (a mouse wheel zooms, two fingers pan, pinch zooms). A left drag
@@ -967,6 +967,7 @@ function Editor({ target, graph, boxData }: { target: Target; graph: ZoneGraph; 
         zoomOnDoubleClick={false}
         // A selected frame stays behind its nodes (React Flow would lift it above them).
         elevateNodesOnSelect={false}
+        elevateEdgesOnSelect={false}
         connectionRadius={28}
         proOptions={{ hideAttribution: true }}
       >
@@ -1052,7 +1053,7 @@ function Editor({ target, graph, boxData }: { target: Target; graph: ZoneGraph; 
 
 /** The graph's zoom; clicking it goes back to 100% (reading size), where the view is. */
 function ZoomButton({ onClick }: { onClick: () => void }) {
-  const zoom = useFlowStore((s) => s.transform[2]);
+  const zoom = useViewportStore((s) => s.transform[2]);
   return (
     <button
       type="button"
@@ -1083,7 +1084,7 @@ function crosses(a: { x: number; y: number }, b: { x: number; y: number }, c: { 
 
 /** The graph's zoom as a CSS variable, so sockets keep a screen-sized target (styles.css). */
 function ZoomVar({ wrap }: { wrap: React.RefObject<HTMLDivElement | null> }) {
-  const zoom = useFlowStore((s) => s.transform[2]);
+  const zoom = useViewportStore((s) => s.transform[2]);
   useEffect(() => wrap.current?.style.setProperty("--flow-zoom", String(zoom)), [zoom, wrap]);
   return null;
 }
