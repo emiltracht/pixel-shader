@@ -1,0 +1,32 @@
+/* Shared by the Impressum and privacy pages (plain HTML, no app code). */
+:root {
+  color-scheme: dark;
+  --bg: #0e1112;
+  --panel: #141a1a;
+  --edge: #26322f;
+  --fg: #e6e9e8;
+  --soft: #b9c4c1;
+  --muted: #7f918d;
+  --accent: #0fe69e;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--soft);
+  font: 15px/1.65 "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+main { max-width: 720px; margin: 0 auto; padding: 48px 16px 80px; }
+nav { display: flex; flex-wrap: wrap; gap: 6px 18px; margin-bottom: 40px; font-size: 13px; }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+h1 { color: var(--fg); font-size: 28px; line-height: 1.2; margin: 0 0 8px; }
+h2 { color: var(--fg); font-size: 18px; margin: 36px 0 8px; }
+h3 { color: var(--fg); font-size: 15px; margin: 24px 0 4px; }
+p, ul { margin: 0 0 12px; }
+ul { padding-left: 20px; }
+address { font-style: normal; }
+.muted { color: var(--muted); font-size: 13px; }
+hr { border: 0; border-top: 1px solid var(--edge); margin: 56px 0 8px; }
+.lang { display: inline-block; font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); border: 1px solid var(--edge); border-radius: 4px; padding: 1px 6px; margin-bottom: 12px; }

@@ -1,0 +1,9 @@
+{
+  "name": "pixel-shader-discord-posts",
+  "private": true,
+  "type": "module",
+  "description": "Posts merged pull requests to the Discord's updates channel (.github/workflows/discord-pr.yml)",
+  "dependencies": {
+    "@google/genai": "3.9.0"
+  }
+}

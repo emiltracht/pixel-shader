@@ -1,0 +1,13 @@
+{
+  "name": "pixel-shader",
+  "displayName": "Pixel Shader",
+  "description": "Animate your sprite in Pixel Shader and bring it back as an Anim group, with your layers kept in Source. Not affiliated with Aseprite or Igara Studio.",
+  "version": "0.8.1",
+  "license": "MIT",
+  "author": { "name": "emilpixels" },
+  "publisher": "emilpixels",
+  "categories": ["Scripts"],
+  "contributes": {
+    "scripts": [{ "path": "./plugin.lua" }]
+  }
+}

@@ -1,0 +1,240 @@
+# The desktop app's installers and update files, as a release here (desktop/README.md, "Releasing").
+# Every night, when something that goes into the app changed since the last release, and by hand
+# (Actions > Desktop release > Run workflow, or `gh workflow run desktop-release.yml`).
+name: Desktop release
+
+on:
+  schedule:
+    # 04:00 in Central Europe (05:00 in summer). GitHub may start it a little late.
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One release at a time: a second run waits, so drafts and "latest" never cross.
+concurrency:
+  group: desktop-release
+  cancel-in-progress: false
+
+# One draft release that every platform uploads to, published once all of
+# them have: an app checking for updates never sees half a release.
+env:
+  REPO: ${{ github.repository }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  # Whether to release, as which version, and what's in it.
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      release: ${{ steps.plan.outputs.release }}
+      version: ${{ steps.plan.outputs.version }}
+      notes: ${{ steps.plan.outputs.notes }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 0 # every commit and tag since the last release
+          persist-credentials: false
+      - id: plan
+        run: |
+          if [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "::error::Releases are made from main"
+            exit 1
+          fi
+          # Changes that don't reach the app don't make a release.
+          app=(. ':(exclude)docs' ':(exclude)design' ':(exclude)stats' ':(exclude)relay' ':(exclude).github' ':(exclude).claude'
+            ':(exclude,glob)**/*.md' ':(exclude,glob)scripts/test*' ':(exclude)scripts/defaults.json' ':(exclude)vercel.json'
+            ':(exclude)desktop/test.mjs' ':(exclude)desktop/smoke.mjs' ':(exclude,glob)desktop/e2e*.mjs' ':(exclude)desktop/link-test.lua'
+            ':(exclude,glob)scripts/dev-*' ':(exclude,glob)scripts/bench-*' ':(exclude,glob)scripts/og*' ':(exclude)scripts/mode-icons.mjs'
+            ':(exclude)src/archive' ':(exclude)src/assets/mode-icons/templates' ':(exclude).gitignore')
+          # Each release tags the commit it was built from (a draft has no tag yet).
+          last_tag="$(git for-each-ref --sort=-v:refname --count=1 --format='%(refname:short)' 'refs/tags/v[0-9]*')"
+          if [ -z "$last_tag" ]; then
+            echo "::error::No v* tag: tag the last release's commit by hand once"
+            exit 1
+          fi
+          if [ "$(git rev-parse "$last_tag^{commit}")" = "$GITHUB_SHA" ]; then
+            echo "Nothing since $last_tag" | tee -a "$GITHUB_STEP_SUMMARY"
+            echo release=false >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$GITHUB_EVENT_NAME" = schedule ] && git diff --quiet "$last_tag" HEAD -- "${app[@]}"; then
+            echo "Nothing in the app changed since $last_tag" | tee -a "$GITHUB_STEP_SUMMARY"
+            echo release=false >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          newest="${last_tag#v}"
+          # The next patch after the last release, or desktop/package.json's version when it's ahead
+          # (bump it there for a minor or major version: the Mac app offers those right away).
+          IFS=. read -r major minor patch <<< "$newest"
+          version="$major.$minor.$((patch + 1))"
+          pkg="$(node -p 'require("./desktop/package.json").version')"
+          if [ "$(printf '%s\n%s\n' "$newest" "$pkg" | sort -V | tail -n 1)" = "$pkg" ] && [ "$pkg" != "$newest" ]; then
+            version="$pkg"
+          fi
+          # The notes: what changed in the app, oldest first, one line per pull request (its title).
+          notes="$(git log --first-parent --reverse --format=%H "$last_tag..HEAD" | while read -r commit; do
+            git diff --quiet "$commit^1" "$commit" -- "${app[@]}" && continue
+            # A pull request's merge has its title as the body's first line; anything else, its subject.
+            line=""
+            if git rev-parse -q --verify "$commit^2" > /dev/null; then
+              line="$(git log -1 --format=%b "$commit" | sed -n 1p)"
+            fi
+            if [ -n "$line" ]; then echo "$line"; else git log -1 --format=%s "$commit"; fi
+          done | sed '/^$/d; s/^/- /')"
+          echo "Releasing $version (since $last_tag)" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "$notes" >> "$GITHUB_STEP_SUMMARY"
+          {
+            echo release=true
+            echo "version=$version"
+            echo "notes<<NOTES_END"
+            echo "$notes"
+            echo NOTES_END
+          } >> "$GITHUB_OUTPUT"
+
+  draft:
+    needs: plan
+    if: needs.plan.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      # A published release is never uploaded over; a draft an earlier run left is. Publishing it tags --target.
+      - name: The draft release
+        run: |
+          tag="v$VERSION"
+          if draft="$(gh release view "$tag" --repo "$REPO" --json isDraft --jq .isDraft 2>err)"; then
+            if [ "$draft" != true ]; then
+              echo "::error::$tag is already published"
+              exit 1
+            fi
+            gh release edit "$tag" --repo "$REPO" --target "$GITHUB_SHA" --notes "$NOTES"
+          elif [ "$(cat err)" = "release not found" ]; then
+            gh release create "$tag" --repo "$REPO" --target "$GITHUB_SHA" --draft --title "Pixel Shader $VERSION" --notes "$NOTES"
+          else
+            cat err >&2
+            exit 1
+          fi
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          NOTES: ${{ needs.plan.outputs.notes }}
+
+  # Read access only: these jobs install hundreds of build packages, and any of them could
+  # read a token from a later step. They only hand their files to the upload job.
+  build:
+    needs: [plan, draft]
+    strategy:
+      matrix:
+        os: [macos-latest, windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: 24
+      - run: npm ci
+      - run: npm ci
+        working-directory: desktop
+        env:
+          # The object finder's runtime runs on the processor: no CUDA libraries (hundreds of MB) on Linux.
+          ONNXRUNTIME_NODE_INSTALL: skip
+      # The release's version goes into the app (and its update files); not committed.
+      - run: npm pkg set version="$VERSION"
+        working-directory: desktop
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+      # A failing test keeps the release a draft (publish needs every job).
+      - run: npm test
+        if: runner.os == 'Linux'
+        working-directory: desktop
+      - run: npm run dist -- --publish never
+        working-directory: desktop
+        env:
+          VITE_RELAY_URL: ${{ vars.VITE_RELAY_URL }}
+      # The packaged app starts (fuses, asar integrity): Windows and Linux install updates on their own.
+      - run: ${{ runner.os == 'Linux' && 'xvfb-run -a ' || '' }}npm run smoke
+        working-directory: desktop
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: installers-${{ runner.os }}
+          # Not the uninstaller NSIS leaves next to the installer.
+          path: |
+            desktop/dist/*.dmg
+            desktop/dist/*.zip
+            desktop/dist/*.exe
+            !desktop/dist/*__uninstaller*.exe
+            desktop/dist/*.AppImage
+            desktop/dist/*.blockmap
+            desktop/dist/latest*.yml
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
+  # The only job besides draft and publish that can write releases: no checkout, no npm.
+  upload:
+    needs: [plan, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: installers-*
+          merge-multiple: true
+          path: dist
+      - name: Upload the installers and update files to the draft
+        run: |
+          shopt -s nullglob
+          files=(dist/*)
+          if [ ${#files[@]} -eq 0 ]; then
+            echo "::error::Nothing to upload"
+            exit 1
+          fi
+          tag="v$VERSION"
+          # Still a draft: a job re-run after the release was published must not replace its files.
+          if ! draft="$(gh release view "$tag" --repo "$REPO" --json isDraft --jq .isDraft)"; then
+            echo "::error::Couldn't look up $tag"
+            exit 1
+          elif [ "$draft" != true ]; then
+            echo "::error::$tag is already published: not uploading over it"
+            exit 1
+          fi
+          gh release upload "$tag" "${files[@]}" --repo "$REPO" --clobber
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.plan.outputs.version }}
+
+  publish:
+    needs: [plan, upload]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      # The app updates to the release marked latest, so an older version published later doesn't take it.
+      - run: |
+          version="$VERSION"
+          # No latest only when the repo has no published release yet; any other failure stops here.
+          if latest="$(gh release view --repo "$REPO" --json tagName --jq .tagName 2>err)"; then
+            latest="${latest#v}"
+          elif [ "$(cat err)" = "release not found" ] && [ "$(gh release list --repo "$REPO" --exclude-drafts --limit 1 --json tagName --jq length)" = 0 ]; then
+            latest=""
+          else
+            cat err >&2
+            echo "::error::Couldn't look up the latest release"
+            exit 1
+          fi
+          if [ -z "$latest" ] || [ "$(printf '%s\n%s\n' "$latest" "$version" | sort -V | tail -n 1)" = "$version" ]; then
+            gh release edit "v$version" --repo "$REPO" --draft=false --latest
+          else
+            gh release edit "v$version" --repo "$REPO" --draft=false --latest=false
+          fi
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.plan.outputs.version }}

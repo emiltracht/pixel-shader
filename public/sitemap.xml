@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- The landing page and the guide: Impressum and Datenschutz are noindex. -->
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <url>
+    <loc>https://pixel-shader.com/</loc>
+    <lastmod>2026-10-19</lastmod>
+  </url>
+  <url>
+    <loc>https://pixel-shader.com/guide.html</loc>
+    <lastmod>2026-10-23</lastmod>
+  </url>
+</urlset>

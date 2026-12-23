@@ -1,0 +1,50 @@
+{
+  "name": "pixel-shader-desktop",
+  "productName": "Pixel Shader",
+  "private": true,
+  "version": "0.3.0",
+  "description": "Pixel Shader as a desktop app: works offline, Aseprite link included.",
+  "license": "MIT",
+  "author": "emilpixels",
+  "type": "module",
+  "main": "main.mjs",
+  "scripts": {
+    "build": "node build.mjs",
+    "start": "node build.mjs && electron .",
+    "test": "node --test test.mjs",
+    "e2e": "node e2e.mjs",
+    "smoke": "node smoke.mjs",
+    "dist": "node build.mjs --release && electron-builder"
+  },
+  "dependencies": {
+    "@noble/ciphers": "2.4.0",
+    "electron-updater": "6.8.12",
+    "onnxruntime-node": "1.31.1",
+    "ws": "8.23.1"
+  },
+  "overrides": {
+    "electron-updater": {
+      "semver": "^7.8.6"
+    }
+  },
+  "devDependencies": {
+    "electron": "45.7.0",
+    "electron-builder": "26.18.0",
+    "fengari": "0.1.5"
+  },
+  "build": {
+    "appId": "com.pixel-shader.desktop",
+    "files": ["main.mjs", "aiModel.mjs", "appimage.mjs", "updates.mjs", "preload.cjs", "recent.mjs", "relay.mjs", "web/**/*", "icons/linux/512x512.png"],
+    "asarUnpack": ["node_modules/onnxruntime-node/bin/**"],
+    "extraResources": [{ "from": "models", "to": "models", "filter": ["*.onnx"] }],
+    "artifactName": "Pixel-Shader-${arch}.${ext}",
+    "afterPack": "./after-pack.cjs",
+    "electronFuses": { "runAsNode": false, "enableNodeOptionsEnvironmentVariable": false, "enableNodeCliInspectArguments": false, "enableEmbeddedAsarIntegrityValidation": true, "onlyLoadAppFromAsar": true, "grantFileProtocolExtraPrivileges": false },
+    "mac": { "target": [{ "target": "dmg", "arch": "universal" }, { "target": "zip", "arch": "universal" }], "category": "public.app-category.graphics-design", "icon": "icons/icon.icns", "identity": "-", "hardenedRuntime": false,
+      "files": ["package.json", "!node_modules/onnxruntime-node/bin/napi-v6/{linux,win32}/**", "!node_modules/onnxruntime-node/bin/napi-v6/darwin/*/libonnxruntime.1.*.dylib"], "x64ArchFiles": "**/onnxruntime-node/bin/napi-v6/darwin/**" },
+    "win": { "target": "nsis", "icon": "icons/icon.ico", "files": ["package.json", "!node_modules/onnxruntime-node/bin/napi-v6/{darwin,linux}/**"] },
+    "linux": { "target": "AppImage", "category": "Graphics", "icon": "icons/linux", "artifactName": "Pixel-Shader-${arch}.${ext}",
+      "files": ["package.json", "!node_modules/onnxruntime-node/bin/napi-v6/{darwin,win32}/**"] },
+    "publish": { "provider": "github", "owner": "emiltracht", "repo": "pixel-shader", "releaseType": "draft" }
+  }
+}

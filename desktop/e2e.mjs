@@ -1,0 +1,712 @@
+// npm run e2e (in desktop/, after npm run build; with no display, on Linux:
+// xvfb-run -a npm run e2e). The real app, with a fresh profile; this script
+// plays Aseprite over the local relay: it hands over a link sealed with the
+// app's token, gets the app's sealed hello, sends a sprite, sees it open in
+// the app, exports it back; a second session gets a window of its own;
+// closing a window asks about each unsaved tab (Cancel keeps it open, Save
+// writes the project file) and lets go of its tabs; a
+// handoff without the token is ignored; a downloaded update shows a button,
+// on the start screen too, that saves the last edit and installs it (the tab
+// just left too, an edit made while another window is slow to answer, and one
+// in a window that opened meanwhile; not when a save fails or a window doesn't
+// answer, whatever a late reply says, and then the window clicked says so;
+// two clicks install once; an install that fails says so and offers Download
+// update); the menu's Paste as Layer and Ctrl+Shift+V add a
+// layer; a session's window opened again (as after a restart) takes up its
+// restored tab, and not once that tab was closed, and so do two sessions whose
+// windows each saved the tab list without the other's tab; such a tab handed to
+// a window with an empty tab in front opens next to the saved tabs (which stay
+// saved), and the same link twice while the tab loads takes it up. Every request the
+// app's pages make must stay on this computer: that's the offline check.
+//   SHOT=/path/to/window.png  also saves a screenshot of the window
+//   START_SHOT=/path/to.png   and one of the start screen with the update button
+//   APP=/path/to/executable   runs a packaged build instead (electron-builder --linux dir)
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { createInterface } from "node:readline";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import electron from "electron";
+import { build } from "esbuild";
+import WebSocket from "ws";
+import { PORT } from "./relay.mjs";
+
+const here = dirname(fileURLToPath(import.meta.url));
+assert.ok(existsSync(join(here, "web/index.html")), "build the app first: npm run build");
+const tmp = mkdtempSync(join(tmpdir(), "ps-e2e-"));
+const step = (what) => console.log(`ok   ${what}`);
+const until = async (what, f, ms = 30_000) => {
+  for (const end = Date.now() + ms; Date.now() < end; await new Promise((r) => setTimeout(r, 100))) {
+    const v = await f();
+    if (v) return v;
+  }
+  throw new Error(`timed out: ${what}`);
+};
+
+// The app's own wire format and sprite conversion, bundled for Node.
+await build({
+  stdin: {
+    contents: `export * from "./src/bridge/wire"; export { chacha20poly1305 } from "@noble/ciphers/chacha.js"; export { spriteToDoc, docToProject } from "./src/bridge/convert"; export { defaultParams } from "./src/engine/behaviours";`,
+    resolveDir: join(here, ".."),
+    loader: "ts",
+  },
+  bundle: true, platform: "node", format: "esm", outfile: join(tmp, "bridge.mjs"), logLevel: "warning",
+});
+const B = await import(pathToFileURL(join(tmp, "bridge.mjs")).href);
+
+// ---- the app (writing its token for the extension under $XDG_CONFIG_HOME)
+const profile = join(tmp, "profile");
+const tokenFile = join(tmp, "config/Pixel Shader/aseprite-link");
+const args = [`--user-data-dir=${profile}`, "--remote-debugging-port=0"];
+const app = spawn(process.env.APP ?? electron, process.env.APP ? args : [join(here, "e2e-app.mjs"), ...args],
+  { stdio: ["pipe", "pipe", "pipe"], env: { ...process.env, XDG_CONFIG_HOME: join(tmp, "config") } });
+const requests = [];
+let stderr = "";
+let installed = false;
+let installs = 0;
+let pasted = 0;
+const opened = [];
+const asked = [];
+createInterface({ input: app.stdout }).on("line", (line) => {
+  if (line.startsWith("asked ")) asked.push(line.slice(6));
+  if (line === "quitAndInstall") (installed = true), installs++;
+  if (line.startsWith("openExternal ")) opened.push(line.slice(13));
+  if (line === "pasted") pasted++;
+  const m = line.match(/^request (\S+) (\S+)$/);
+  if (m) requests.push({ type: m[1], url: m[2] });
+});
+app.stderr.on("data", (d) => (stderr += d));
+const quit = (code) => {
+  if (code) console.error(`the app's stderr:\n${stderr}`);
+  app.kill();
+  rmSync(tmp, { recursive: true, force: true });
+};
+process.on("exit", quit);
+
+const devtools = await until("devtools port", () => existsSync(join(profile, "DevToolsActivePort")) && readFileSync(join(profile, "DevToolsActivePort"), "utf8").split("\n")[0]);
+const pages = async () => (await (await fetch(`http://127.0.0.1:${devtools}/json/list`)).json())
+  .filter((t) => t.type === "page" && t.url.startsWith("app://pixel-shader/"));
+
+/** Chrome DevTools Protocol on one of the app's pages. */
+async function attach(target) {
+  const cdp = new WebSocket(target.webSocketDebuggerUrl);
+  await new Promise((res, rej) => cdp.once("open", res).once("error", rej));
+  let lastId = 0;
+  const pending = new Map();
+  cdp.on("message", (d) => {
+    const m = JSON.parse(String(d));
+    pending.get(m.id)?.(m);
+    pending.delete(m.id);
+  });
+  const call = (method, params = {}) => new Promise((res, rej) => {
+    const id = ++lastId;
+    pending.set(id, (m) => (m.error ? rej(new Error(m.error.message)) : res(m.result)));
+    cdp.send(JSON.stringify({ id, method, params }));
+  });
+  const evaluate = async (expression) => (await call("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true })).result.value;
+  return { cdp, call, evaluate, id: target.id };
+}
+const firstWindow = await attach(await until("the app's page", async () => (await pages())[0]));
+const { cdp, call, evaluate, id: firstPage } = firstWindow;
+/** The window the screenshot shows. */
+let live = firstWindow;
+const pageText = () => evaluate("document.body?.innerText ?? ''");
+
+await until("the app to start", async () => (await evaluate("document.readyState")) === "complete" && (await pageText()).length > 0);
+step(`the app runs from ${await evaluate("location.origin")}`);
+const token = await until("the token for the extension", () => existsSync(tokenFile) && readFileSync(tokenFile));
+assert.equal(token.length, 32);
+assert.equal(statSync(tokenFile).mode & 0o777, 0o600);
+step("the app wrote the extension's token (32 bytes, only for this user)");
+
+// A downloaded update: main.mjs sends it to the editors (e2e-app.mjs plays the updater).
+const restart = `[...document.querySelectorAll("button")].find((b) => b.textContent.trim() === "Restart to update")`;
+if (!process.env.APP) {
+  app.stdin.write("update\n");
+  await until("the update button on the start screen", () => evaluate(`!!${restart}`));
+  if (process.env.START_SHOT) {
+    const { data } = await call("Page.captureScreenshot", { format: "png" });
+    writeFileSync(process.env.START_SHOT, Buffer.from(data, "base64"));
+  }
+  step("a downloaded update shows Restart to update on the start screen");
+}
+
+// ---- Aseprite's part
+/** One Aseprite session: its socket on the app's relay, and what it got. */
+async function aseprite() {
+  const sid = randomBytes(16).toString("hex");
+  const key = new Uint8Array(randomBytes(32));
+  const s = { sid, link: `${sid}.${Buffer.from(key).toString("base64url")}`, received: [], sent: [], peers: null };
+  const channel = new B.Channel(key, B.FROM_ASEPRITE, B.FROM_APP);
+  // Listening from the start: the relay's first peers message can arrive with the upgrade itself.
+  const onMessage = (d, binary) => {
+    if (!binary) return void (String(d).startsWith("{") && (s.peers = JSON.parse(String(d))));
+    const whole = channel.open(new Uint8Array(d));
+    if (whole) s.received.push(B.decodeMessage(whole));
+  };
+  s.ws = await until("the relay", () => new Promise((res) => {
+    const ws = new WebSocket(`ws://127.0.0.1:${PORT}/s/${sid}?role=aseprite`);
+    ws.on("message", onMessage).once("open", () => res(ws)).once("error", () => res(null));
+  }));
+  // Sealed the way the extension seals (wire.lua): its nonces count up from 1,
+  // and the app refuses one that doesn't.
+  let counter = 0;
+  let nextId = 1;
+  s.send = (header, blobs = []) => {
+    const message = B.encodeMessage(header, blobs);
+    assert.ok(message.length <= 192 * 1024, "small enough for one chunk"); // shortcut: one chunk; chunk it like wire.lua if the test sprite grows
+    const nonce = new Uint8Array(12);
+    new DataView(nonce.buffer).setUint32(0, B.FROM_ASEPRITE, true);
+    new DataView(nonce.buffer).setBigUint64(4, BigInt(++counter), true);
+    const plain = new Uint8Array(12 + message.length);
+    const head = new DataView(plain.buffer);
+    head.setUint32(0, nextId++, true); // message id; chunk 0 of 1
+    head.setUint32(8, 1, true);
+    plain.set(message, 12);
+    s.sent.push(Buffer.concat([nonce, B.chacha20poly1305(key, nonce).encrypt(plain)]));
+    s.ws.send(s.sent.at(-1));
+  };
+  /** The extension's handoff, sealed with the app's token (or another key). */
+  s.handOver = (show, sealWith = token) => {
+    const [packet] = new B.Channel(new Uint8Array(sealWith), B.FROM_ASEPRITE, B.FROM_APP).seal(B.encodeMessage({ t: "open", link: s.link, show }));
+    s.ws.send(JSON.stringify({ t: "open", sealed: Buffer.from(packet).toString("base64url") }));
+  };
+  /** The first message `t` from the app, or the first after `from` messages. */
+  s.message = (t, from = 0) => until(`the app's ${t}`, () => s.received.slice(from).find((m) => m.header.t === t));
+  return s;
+}
+const ase = await aseprite();
+// Without the token: the link in plain text, or sealed with another key.
+ase.ws.send(JSON.stringify({ t: "open", link: ase.link, show: true }));
+ase.handOver(true, randomBytes(32));
+await new Promise((r) => setTimeout(r, 1500));
+const after = { peers: ase.peers, received: ase.received.length, pages: (await pages()).map((p) => p.url) };
+assert.ok(after.peers?.web === false && after.received === 0 && after.pages.length === 1, `a handoff without the token was taken: ${JSON.stringify(after)}`);
+step("a handoff without the app's token is ignored");
+
+ase.handOver(true);
+const hello = await ase.message("hello");
+assert.equal(hello.header.needSprite, true);
+assert.equal(ase.peers?.web, true);
+step("the app took the link sealed with its token and said hello, sealed with the session key");
+const { send, message } = ase;
+
+// The tree of scripts/test-bridge.ts, with a Leaves zone saved on it.
+const rgba = (w, h, f) => {
+  const d = new Uint32Array(w * h);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) d[y * w + x] = f(x, y);
+  return new Uint8Array(d.buffer);
+};
+const canopy = rgba(12, 8, (x, y) => (x === 0 || y === 0 || x === 11 || y === 7 || x === 6 ? 0xff1e3c14 : 0xff3c8c3c));
+const sky = rgba(24, 16, () => 0xffe6aa78);
+const sprite = (project) => ({
+  t: "sprite", name: "e2e-tree", w: 24, h: 16, project, extension: "dev", fxLayers: true,
+  layers: [
+    { uid: "aa", name: "Sky", group: false, parent: null, visible: true, blend: 0, opacity: 255, celOpacity: 255, collapsed: false, x: 0, y: 0, w: 24, h: 16, pixels: 0 },
+    { uid: "bb", name: "Tree", group: false, parent: "cc", visible: true, blend: 0, opacity: 255, celOpacity: 255, collapsed: false, x: 4, y: 4, w: 12, h: 8, pixels: 1 },
+    { uid: "cc", name: "Group", group: true, parent: null, visible: true, blend: 0, opacity: 255, celOpacity: 255, collapsed: false, x: 0, y: 0 },
+  ],
+});
+/** The sprite message, under a name the editor's steps don't reuse. */
+const spriteMessage = sprite;
+const first = B.spriteToDoc(sprite(null), [sky, canopy]);
+for (let y = 4; y < 12; y++) for (let x = 4; x < 16; x++) first.doc.labels[y * 24 + x] = 1;
+first.doc.zones = [{ id: 1, name: "Leaves", behaviour: "leaves", visible: true, seed: 3, params: B.defaultParams("leaves"), color: "#ffffff" }];
+send(sprite(B.docToProject(first.doc, first.cels)), [sky, canopy]);
+await until("the sprite to open", async () => (await pageText()).includes("Opened e2e-tree from Aseprite"));
+step("the sprite opened in the app");
+
+const clicked = await until("Export to Aseprite", () => evaluate(`(() => {
+  const b = [...document.querySelectorAll("button")].find((b) => b.textContent.trim() === "Export to Aseprite" && !b.disabled);
+  b?.click();
+  return !!b;
+})()`));
+assert.ok(clicked);
+const result = await message("result");
+assert.ok(result.header.layers.length > 0 && result.blobs.length > 0, "the result has animated layers");
+step(`Export to Aseprite sent a sealed result (${result.header.layers.length} layer(s), ${result.blobs.length} blob(s))`);
+// The answer shows in a toast for a moment: watch for it rather than poll.
+await evaluate(`new MutationObserver((_, o) => {
+  if (document.body.textContent.includes("Added by e2e")) (window.confirmed = true), o.disconnect();
+}).observe(document.body, { subtree: true, childList: true, characterData: true })`);
+send({ t: "applied", id: result.header.id, ok: true, message: "Added by e2e" });
+await until("the app to confirm", () => evaluate("window.confirmed === true"));
+step("the app showed Aseprite's answer");
+
+// A second Aseprite session: a window of its own, no question in the first one.
+const second = await aseprite();
+second.handOver(true);
+assert.equal((await second.message("hello")).header.needSprite, true);
+const two = await pages();
+assert.equal(two.length, 2, "a second window");
+const secondPage = two.find((p) => p.id !== firstPage).id;
+const other = await attach(two.find((p) => p.id === secondPage));
+assert.equal(await other.evaluate("document.readyState"), "complete");
+// A quiet re-handoff (Aseprite reconnected) of the first session changes nothing.
+ase.handOver(false);
+await new Promise((r) => setTimeout(r, 1000));
+assert.equal((await pages()).length, 2);
+assert.ok((await pageText()).includes("e2e-tree"), "the first window still has its sprite");
+step("a second session opened in a window of its own; the first kept its sprite");
+other.cdp.close();
+second.ws.close();
+
+if (!process.env.APP) {
+  // Closing a window closes its art, as in any art app: a tab with unsaved edits asks first.
+  // Cancel keeps the window; Save writes the project file, then it closes and autosave lets go
+  // of its tabs. The sprite as it came from Aseprite has nothing to save, and a tab the first
+  // window has open too (this one restored it from the same autosave) stays, with that window.
+  const closer = await aseprite();
+  const known = new Set((await pages()).map((p) => p.id));
+  closer.handOver(true);
+  await closer.message("hello");
+  const win = await attach(await until("its window", async () => (await pages()).find((p) => !known.has(p.id))));
+  closer.send({ ...sprite(null), name: "e2e-close" }, [sky, canopy]);
+  await until("e2e-close to open", async () => (await win.evaluate("document.body.innerText")).includes("Opened e2e-close from Aseprite"));
+  const act = async (line, done) => {
+    app.stdin.write(`${line}\n`);
+    await until(line, done);
+  };
+  const n = pasted;
+  const count = `document.querySelectorAll('[role="tab"]').length`;
+  const before = await win.evaluate(count);
+  await act(`paste ${win.id}`, () => pasted > n);
+  await until("the pasted image's tab", async () => (await win.evaluate(count)) === before + 1);
+  await act(`paste-as-layer ${win.id}`, () => pasted > n + 1);
+  await until("the pasted layer", () => win.evaluate(`/\\bPasted\\b/.test(document.body.innerText)`));
+  const tabIdsIn = (ev) => ev(`[...document.querySelectorAll('[role="tab"]')].map((t) => t.dataset.tab)`);
+  const firstTabs = await tabIdsIn(evaluate);
+  const closeTabs = await tabIdsIn(win.evaluate);
+  const own = closeTabs.filter((id) => !firstTabs.includes(id));
+  assert.ok(own.length === 2 && closeTabs.length > 2, `the window's tabs: ${closeTabs}, the first window's: ${firstTabs}`);
+  app.stdin.write("answer 1\n");
+  await act(`close-asks ${win.id}`, () => asked.length === 1);
+  assert.match(asked[0], /^Do you want to save the changes you made to “/);
+  await new Promise((r) => setTimeout(r, 500));
+  assert.ok((await pages()).some((p) => p.id === win.id), "closed although Cancel was picked");
+  const file = join(tmp, "e2e-close.pxshader.json");
+  app.stdin.write(`save-to ${file}\nanswer 0\n`);
+  await act(`close-asks ${win.id}`, async () => !(await pages()).some((p) => p.id === win.id));
+  assert.equal(asked.length, 2, `asked about a tab with nothing to save, or the first window's: ${asked}`);
+  assert.ok(JSON.parse(readFileSync(file, "utf8")).layers, "the saved project file");
+  const kept = await evaluate(`new Promise((res) => (indexedDB.open("pixel-shader-rework").onsuccess = (e) => {
+    const docs = e.target.result.transaction("docs").objectStore("docs");
+    const got = ${JSON.stringify(closeTabs)}.map((id) => docs.get("tab:" + id));
+    let n = got.length;
+    for (const g of got) g.onsuccess = () => --n || res(${JSON.stringify(closeTabs)}.filter((_, i) => got[i].result));
+  }))`);
+  assert.deepEqual(kept, closeTabs.filter((id) => !own.includes(id)), "autosave kept the closed window's own tabs, or let go of the first window's");
+  win.cdp.close();
+  closer.ws.close();
+  step("closing a window asks about unsaved tabs (Cancel keeps it), saves to a file, and its tabs don't come back");
+}
+
+if (!process.env.APP) {
+  // Pasting in the first window, as the clipboard and the macOS menu do (e2e-app.mjs).
+  const paste = async (what, target = firstPage) => {
+    const n = pasted;
+    app.stdin.write(`${what} ${target}\n`);
+    await until(what, () => pasted > n);
+  };
+  const tabs = () => evaluate(`document.querySelectorAll('[role="tab"]').length`);
+  const layerRows = () => evaluate(`document.body.innerText.match(/\\bPasted\\b/g)?.length ?? 0`);
+  const cmdShiftV = `dispatchEvent(new KeyboardEvent("keydown", { key: "V", metaKey: true, ctrlKey: true, shiftKey: true }))`;
+  // ⌘⇧V, then text: the next image paste is a plain one again, so it opens in a new tab.
+  const before = await tabs();
+  await evaluate(cmdShiftV);
+  await paste("paste-text");
+  await paste("paste");
+  await until("the pasted image's tab", async () => (await tabs()) === before + 1);
+  assert.equal(await layerRows(), 0);
+  step("after ⌘⇧V and a text paste, an image paste opens a new tab");
+  // ⌘⇧V on macOS: the keydown, then the menu item's handler. One layer.
+  await evaluate(cmdShiftV);
+  await paste("paste-as-layer");
+  await until("the pasted layer", async () => (await layerRows()) === 1);
+  await new Promise((r) => setTimeout(r, 1000));
+  assert.equal(await layerRows(), 1, "pasted once");
+  assert.equal(await tabs(), before + 1);
+  step("⌘⇧V pastes once, as a layer");
+
+  // Paste as Layer from the menu, and Restart to update the moment the layer shows:
+  // the edit is in IndexedDB when the update installs (the stub reloads, which drops
+  // what autosave was still waiting to save).
+  const active = await evaluate(`document.querySelector('[role="tab"][aria-selected="true"]').dataset.tab`);
+  await evaluate(`new MutationObserver((_, o) => {
+    if ((document.body.innerText.match(/\\bPasted\\b/g)?.length ?? 0) < 2) return;
+    o.disconnect();
+    ${restart}.click();
+  }).observe(document.body, { subtree: true, childList: true, characterData: true })`);
+  await paste("paste-as-layer");
+  await until("the update to install", () => installed);
+  /** What IndexedDB holds: the tab list, and the number of layers of tab `id`. */
+  const stored = (id, ev = evaluate) => until("the saved tabs", () => ev(`new Promise((res) => {
+    setTimeout(() => res(null), 2000);
+    const open = indexedDB.open("pixel-shader-rework");
+    open.onerror = () => res(null);
+    open.onsuccess = () => {
+      const docs = open.result.transaction("docs").objectStore("docs");
+      const index = docs.get("tabs");
+      const tab = docs.get(${JSON.stringify(`tab:${id}`)});
+      tab.onsuccess = () => res({ tabs: index.result?.order.length, active: index.result?.active, layers: tab.result?.layers.order.length });
+    };
+  })`).catch(() => null));
+  const { tabs: savedTabs, layers } = await stored(active);
+  assert.deepEqual({ tabs: savedTabs, layers }, { tabs: before + 1, layers: 3 }, "the pasted tab: its picture and two pasted layers");
+  step("Paste as Layer from the menu adds a layer; Restart to update saves it before installing");
+
+  /** After the stub's reload: the editor with its update button, and its tabs restored. */
+  const reloaded = (ev = evaluate, tabs = before + 1) =>
+    until("the reloaded editor", () => ev(`!!${restart} && (${!tabs} || document.querySelectorAll('[role="tab"]').length === ${tabs})`));
+  await reloaded();
+  const tabIds = await evaluate(`[...document.querySelectorAll('[role="tab"]')].map((t) => t.dataset.tab)`);
+  const sprite = tabIds.find((id) => id !== active);
+  const tab = (id) => `document.querySelector('[role="tab"][data-tab="${id}"]')`;
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  /** Once `n` pasted layers show: switch to tab `to` and Restart to update at once. */
+  const leaveAndRestart = (n, to) => evaluate(`new MutationObserver((_, o) => {
+    if ((document.body.innerText.match(/\\bPasted\\b/g)?.length ?? 0) < ${n}) return;
+    o.disconnect();
+    ${tab(to)}.click();
+    ${restart}.click();
+  }).observe(document.body, { subtree: true, childList: true, characterData: true })`);
+
+  // Ctrl+Shift+V on Windows and Linux: the keys themselves (main.mjs turns them into Paste as Layer).
+  installed = false;
+  await paste("ctrl-shift-v");
+  await until("the layer from Ctrl+Shift+V", async () => (await layerRows()) === 3);
+  await sleep(1000);
+  assert.equal(await layerRows(), 3, "pasted once");
+  step("Ctrl+Shift+V pastes once, as a layer");
+
+  // An edit, a switch to another tab, and Restart to update at once: the tab we left is saved.
+  await leaveAndRestart(4, sprite);
+  await paste("paste-as-layer");
+  await until("the update to install", () => installed);
+  assert.deepEqual(await stored(active), { tabs: before + 1, active: sprite, layers: 5 }, "the tab we left, with its new layers");
+  step("Restart to update right after a tab switch saves the tab left");
+
+  // The tab we leave can't be saved (a full disk, say): no restart, and the app says so.
+  await reloaded();
+  installed = false;
+  const spriteLayers = (await stored(sprite)).layers;
+  await evaluate(`(() => {
+    const put = IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put = function (value, key) {
+      if (key === ${JSON.stringify(`tab:${sprite}`)}) throw new DOMException("Simulated full disk", "QuotaExceededError");
+      return put.call(this, value, key);
+    };
+    window.unbreak = () => (IDBObjectStore.prototype.put = put);
+  })()`);
+  await leaveAndRestart(1, active);
+  await paste("paste-as-layer");
+  await until("the autosave warning", async () => (await pageText()).includes("Autosave failed (Simulated full disk)"));
+  await sleep(1500);
+  assert.equal(installed, false, "installed although a tab wasn't saved");
+  assert.ok(!(await pageText()).includes("Couldn't restart to update"), "said busy as well as that the save failed");
+  await evaluate(`unbreak(); ${restart}.click()`);
+  await until("the update to install", () => installed);
+  assert.equal((await stored(sprite)).layers, spriteLayers + 1);
+  step("a tab that can't be saved stops Restart to update; once it saves, the update installs");
+
+  // Two clicks at once: one flush, one install.
+  await reloaded();
+  const stuck = await attach((await pages()).find((p) => p.id === secondPage));
+  await reloaded(stuck.evaluate, 0); // its own tabs
+  installed = false;
+  const once = installs;
+  await evaluate(`${restart}.click(); ${restart}.click()`);
+  await until("the update to install", () => installed);
+  await sleep(1500);
+  assert.equal(installs, once + 1, "two clicks, two installs");
+  step("two clicks on Restart to update install once");
+
+  // An edit here while the other window is slow to answer (paused in the debugger): saved before installing.
+  await reloaded();
+  await reloaded(stuck.evaluate, 0);
+  installed = false;
+  const activeLayers = (await stored(active)).layers;
+  const rows = await layerRows();
+  await stuck.call("Debugger.enable");
+  await stuck.call("Debugger.pause");
+  await evaluate(`${restart}.click()`);
+  await sleep(1000);
+  await paste("paste-as-layer");
+  await until("the pasted layer", async () => (await layerRows()) === rows + 1);
+  await stuck.call("Debugger.resume").catch(() => {});
+  await stuck.call("Debugger.disable");
+  await until("the update to install", () => installed);
+  assert.equal((await stored(active)).layers, activeLayers + 1, "the edit made while the other window was slow");
+  step("an edit made while another window is slow to answer is saved before the update installs");
+
+  // While the other window is slow, a new session's window opens (with the saved tabs) and gets
+  // an edit: that window wasn't asked to save, so the update waits for it.
+  await reloaded();
+  await reloaded(stuck.evaluate, 0);
+  installed = false;
+  const lateLayers = (await stored(active)).layers;
+  await stuck.call("Debugger.enable");
+  await stuck.call("Debugger.pause");
+  await evaluate(`${restart}.click()`);
+  const late = await aseprite();
+  late.handOver(true);
+  await late.message("hello");
+  const lateWindow = await attach(await until("its window", async () => (await pages()).find((p) => p.id !== firstPage && p.id !== secondPage)));
+  await reloaded(lateWindow.evaluate);
+  const pastedRows = `document.body.innerText.match(/\\bPasted\\b/g)?.length ?? 0`;
+  const lateRows = await lateWindow.evaluate(pastedRows);
+  await paste("paste-as-layer", lateWindow.id);
+  await until("the pasted layer", async () => (await lateWindow.evaluate(pastedRows)) === lateRows + 1);
+  await stuck.call("Debugger.resume").catch(() => {});
+  await stuck.call("Debugger.disable");
+  await until("the update to install", () => installed);
+  assert.equal((await stored(active)).layers, lateLayers + 1, "the edit in the window that opened during Restart to update");
+  lateWindow.cdp.close();
+  app.stdin.write(`close ${lateWindow.id}\n`);
+  await until("the window to close", async () => !(await pages()).some((p) => p.id === lateWindow.id));
+  late.ws.close();
+  step("an edit in a window that opened while another was slow to answer is saved before the update installs");
+
+  // A window that doesn't answer: no restart, whatever an earlier attempt's late reply says,
+  // and not once it answers late either. A crashed one has nothing to save.
+  await reloaded();
+  await reloaded(stuck.evaluate, 0);
+  installed = false;
+  const hang = stuck.call("Runtime.evaluate", { expression: "for (const end = Date.now() + 13000; Date.now() < end;);" }).catch(() => {});
+  await sleep(500);
+  await evaluate(`window.busy = false; new MutationObserver((_, o) => {
+    if (document.body.innerText.includes("Couldn't restart to update: a window is still busy")) (window.busy = true), o.disconnect();
+  }).observe(document.body, { subtree: true, childList: true, characterData: true }); ${restart}.click()`);
+  await sleep(500);
+  app.stdin.write(`stale ${secondPage}\n`);
+  await sleep(1500);
+  assert.equal(installed, false, "an earlier attempt's reply counted");
+  await hang;
+  await sleep(1500);
+  assert.equal(installed, false, "installed although a window didn't answer in time");
+  assert.equal(await evaluate("window.busy"), true, "giving up said nothing");
+  stuck.cdp.close();
+  app.stdin.write(`crash ${secondPage}\n`);
+  await sleep(1000);
+  await evaluate(`${restart}.click()`);
+  await until("the update to install", () => installed, 15_000);
+  step("Restart to update gives up on a window that doesn't answer in 10 s and says so, and skips a crashed one");
+
+  // The session's window opened again, as after the app restarts (nothing in sessionStorage):
+  // the reconnect takes up the restored tab, with its unexported layer, and old packets stay refused.
+  await reloaded();
+  app.stdin.write(`close ${firstPage}\n`);
+  await until("the window to close", async () => !(await pages()).some((p) => p.id === firstPage));
+  const heard = ase.received.length;
+  ase.handOver(true);
+  assert.equal((await message("hello", heard)).header.needSprite, false, "asked for the sprite again");
+  const again = await attach(await until("the window", async () => (await pages()).find((p) => p.id !== secondPage)));
+  live = again;
+  await reloaded(again.evaluate);
+  assert.deepEqual(await again.evaluate(`[...document.querySelectorAll('[role="tab"]')].map((t) => t.dataset.tab)`), tabIds, "the restored tabs, no new one");
+  await again.evaluate(`window.imported = false; new MutationObserver(() => {
+    if (document.body.innerText.includes("e2e-tree from Aseprite")) window.imported = true;
+  }).observe(document.body, { subtree: true, childList: true, characterData: true })`);
+  ase.ws.send(ase.sent[0]); // the first sprite, replayed
+  await sleep(1500);
+  assert.equal(await again.evaluate("window.imported"), false, "a replayed sprite was taken");
+  await again.evaluate(`${tab(sprite)}.click()`);
+  await until("Export to Aseprite", () => again.evaluate(`(() => {
+    const b = [...document.querySelectorAll("button")].find((b) => b.textContent.trim() === "Export to Aseprite" && !b.disabled);
+    b?.click();
+    return !!b;
+  })()`));
+  const exported = await message("result", heard);
+  assert.ok(exported.header.layers.length > 0 && exported.header.id !== result.header.id);
+  send({ t: "applied", id: exported.header.id, ok: true, message: "Added again by e2e" });
+  await until("the app to confirm", async () => (await again.evaluate("document.body.innerText")).includes("Added again by e2e"));
+  step("a session's window opened again takes up its restored tab: no replays, Export to Aseprite works");
+
+  // Its tab closed (the last one, so it's emptied) and another image opened there: the session
+  // opened again doesn't take that image up as its sprite, it asks Aseprite for the sprite.
+  // Each asks first (they hold unsaved edits): Don't Save.
+  app.stdin.write("answer 2\n");
+  for (const id of [active, sprite]) {
+    await again.evaluate(`${tab(id)}.querySelector('button[aria-label^="Close"]').click()`);
+    await until("the tab to close", () => again.evaluate(`!${tab(id)}`));
+  }
+  await paste("paste", again.id);
+  await until("the pasted image", async () => (await again.evaluate(`!!document.querySelector('[role="tab"] img')`)));
+  const pastedTab = await again.evaluate(`document.querySelector('[role="tab"]').dataset.tab`);
+  await until("the pasted image saved", async () => (await stored(pastedTab, again.evaluate))?.layers === 1);
+  app.stdin.write(`close ${again.id}\n`);
+  await until("the window to close", async () => !(await pages()).some((p) => p.id === again.id));
+  const heardAgain = ase.received.length;
+  ase.handOver(true);
+  assert.equal((await message("hello", heardAgain)).header.needSprite, true, "took up the image opened in its closed tab");
+  const third = await attach(await until("the window", async () => (await pages()).find((p) => p.id !== secondPage)));
+  live = third;
+  await reloaded(third.evaluate, 1);
+  assert.deepEqual(await third.evaluate(`[...document.querySelectorAll('[role="tab"]')].map((t) => t.dataset.tab)`), [pastedTab]);
+  step("once its tab is closed, a session opened again asks Aseprite for the sprite, not the image opened there since");
+
+  // An install that fails (electron-updater's own, with nothing downloaded): the window says so,
+  // and the button opens the release page instead.
+  const download = `[...document.querySelectorAll("button")].find((b) => b.textContent.trim() === "Download update")`;
+  installed = false;
+  app.stdin.write("install-fails\n");
+  await sleep(500);
+  await third.evaluate(`${restart}.click()`);
+  await until("the install failure said", async () => (await third.evaluate("document.body.innerText")).includes("Couldn't install the update. Download it instead."));
+  await until("Download update", () => third.evaluate(`!!${download} && !${restart}`));
+  assert.equal(installed, false);
+  await third.evaluate(`${download}.click()`);
+  await until("the release page", () => opened.length);
+  assert.deepEqual(opened, ["https://github.com/emiltracht/pixel-shader/releases/latest"]);
+  step("an install that fails says so, and the button becomes Download update, which opens the release page");
+
+  // A download deleted since (a cleaned-up cache): no install at all, which would remove the AppImage and put nothing back.
+  opened.length = 0;
+  app.stdin.write("update-gone\n");
+  await until("Restart to update", () => third.evaluate(`!!${restart}`));
+  await third.evaluate(`${restart}.click()`);
+  await until("Download update", () => third.evaluate(`!!${download} && !${restart}`));
+  assert.equal(installed, false, "installed although the download was gone");
+  step("an update whose download is gone isn't installed: the button becomes Download update");
+
+  // Two sessions, each with an unexported edit in a window of its own. The windows share one tab
+  // list, and the one that saves last leaves out the other's tab; opened again, as after a
+  // restart, each session still takes up its own edited tab.
+  const linked = [];
+  for (const name of ["e2e-one", "e2e-two"]) {
+    const s = await aseprite();
+    const known = new Set((await pages()).map((p) => p.id));
+    s.handOver(true);
+    assert.equal((await s.message("hello")).header.needSprite, true);
+    const win = await attach(await until("its window", async () => (await pages()).find((p) => !known.has(p.id))));
+    s.send({ ...spriteMessage(null), name }, [sky, canopy]);
+    await until(`${name} to open`, async () => (await win.evaluate("document.body.innerText")).includes(`Opened ${name} from Aseprite`));
+    const id = await win.evaluate(`document.querySelector('[role="tab"][aria-selected="true"]').dataset.tab`);
+    linked.push({ s, win, id, layers: await until(`${name} saved`, async () => (await stored(id, win.evaluate))?.layers) });
+  }
+  // The second window saves first, the first last.
+  for (const { win, id, layers } of [...linked].reverse()) {
+    await paste("paste-as-layer", win.id);
+    await until("the pasted layer saved", async () => (await stored(id, win.evaluate))?.layers === layers + 1);
+  }
+  const order = await linked[0].win.evaluate(`new Promise((res) => (indexedDB.open("pixel-shader-rework").onsuccess = (e) => {
+    const index = e.target.result.transaction("docs").objectStore("docs").get("tabs");
+    index.onsuccess = () => res(index.result.order);
+  }))`);
+  assert.ok(order.includes(linked[0].id) && !order.includes(linked[1].id), `the tab list has the second session's tab: ${order}`);
+  for (const { win } of linked) {
+    app.stdin.write(`close ${win.id}\n`);
+    await until("the window to close", async () => !(await pages()).some((p) => p.id === win.id));
+  }
+  for (const l of linked.reverse()) {
+    const { s, id } = l;
+    const known = new Set((await pages()).map((p) => p.id));
+    const heard = s.received.length;
+    s.handOver(true);
+    assert.equal((await s.message("hello", heard)).header.needSprite, false, "asked Aseprite for the sprite: its edited tab is lost");
+    const win = await attach(await until("its window", async () => (await pages()).find((p) => !known.has(p.id))));
+    live = l.win = win;
+    await until("its tab", () => win.evaluate(`!!${tab(id)}`));
+    await win.evaluate(`${tab(id)}.click()`);
+    await until("its tab with its pasted layer", () => win.evaluate(`${tab(id)}.ariaSelected === "true" && /\\bPasted\\b/.test(document.body.innerText)`));
+  }
+  step("two sessions whose windows each saved the tab list without the other's tab take up their own edited tabs when opened again");
+
+  // A third session's saved tab, missing from both windows' tab lists. main.mjs hands a link to a
+  // window by setting its hash; these steps do the same.
+  const x = await aseprite();
+  const knownX = new Set((await pages()).map((p) => p.id));
+  x.handOver(true);
+  await x.message("hello");
+  const winX = await attach(await until("its window", async () => (await pages()).find((p) => !knownX.has(p.id))));
+  x.send({ ...spriteMessage(null), name: "e2e-x" }, [sky, canopy]);
+  await until("e2e-x to open", async () => (await winX.evaluate("document.body.innerText")).includes("Opened e2e-x from Aseprite"));
+  const xTab = await winX.evaluate(`document.querySelector('[role="tab"][aria-selected="true"]').dataset.tab`);
+  await until("e2e-x saved", async () => (await stored(xTab, winX.evaluate))?.layers);
+  winX.cdp.close();
+  app.stdin.write(`close ${winX.id}\n`);
+  await until("the window to close", async () => !(await pages()).some((p) => p.id === winX.id));
+  const tabIdsOf = (win) => win.evaluate(`[...document.querySelectorAll('[role="tab"]')].map((t) => t.dataset.tab)`);
+  const handTo = (win, s) => win.evaluate(`window.confirm = () => true; location.hash = ${JSON.stringify(`aseprite=${s.link}`)}`);
+
+  // A window with a saved tab and a new empty one in front gets that session: it opens next to
+  // them, and the saved tab stays, in the window and in IndexedDB.
+  const [w1, w2] = linked.map((l) => l.win);
+  const kept = linked[0].id;
+  const w1Before = (await tabIdsOf(w1)).length;
+  await w1.evaluate(`document.querySelector('button[aria-label="New tab"]').click()`);
+  await until("the new empty tab", async () => (await tabIdsOf(w1)).length === w1Before + 1);
+  let heardX = x.received.length;
+  await handTo(w1, x);
+  assert.equal((await x.message("hello", heardX)).header.needSprite, false, "asked Aseprite for the sprite");
+  await sleep(1000);
+  const w1Tabs = await tabIdsOf(w1);
+  assert.ok(w1Tabs.includes(kept) && w1Tabs.includes(xTab), `the window's tabs: ${w1Tabs}`);
+  assert.ok((await stored(kept, w1.evaluate))?.layers, "the saved tab's autosave was deleted");
+  step("a session handed to a window with an empty tab in front opens next to its saved tabs, which stay saved");
+
+  // The same link twice, the second while the first still reads the tab (IndexedDB held busy by
+  // a write here): the session takes up its saved tab, and never asks Aseprite for the sprite.
+  heardX = x.received.length;
+  await w2.evaluate(`indexedDB.open("pixel-shader-rework").onsuccess = (e) => {
+    const docs = e.target.result.transaction("docs", "readwrite").objectStore("docs");
+    const end = Date.now() + 2500;
+    (function hold() { docs.get("tabs").onsuccess = () => Date.now() < end && hold(); })();
+  }`);
+  await handTo(w2, x);
+  await sleep(300);
+  await handTo(w2, x);
+  await x.message("hello", heardX);
+  await sleep(1500);
+  const hellos = x.received.slice(heardX).filter((m) => m.header.t === "hello");
+  assert.ok(hellos.every((m) => m.header.needSprite === false), "asked Aseprite for the sprite: its saved tab is lost");
+  await until("its tab", async () => (await tabIdsOf(w2)).includes(xTab));
+  step("the same link again while its tab still loads takes up the saved tab");
+  x.ws.close();
+}
+
+if (process.env.SHOT) {
+  const { data } = await live.call("Page.captureScreenshot", { format: "png" });
+  writeFileSync(process.env.SHOT, Buffer.from(data, "base64"));
+  step(`screenshot: ${process.env.SHOT}`);
+}
+
+// ---- offline: nothing but the app's own files (app://, read by main.mjs from
+// web/) and the relay on this computer. (A packaged build has no request log.)
+if (process.env.APP) {
+  assert.equal(readFileSync(join(tmp, "config/Pixel Shader/aseprite-app"), "utf8"), process.env.APP);
+  step("packaged build: it wrote where the extension starts it from");
+  step("packaged build: the request log is e2e-app.mjs's, so the offline check runs without APP");
+  cdp.close();
+  ase.ws.close();
+  process.exit(0);
+}
+const web = pathToFileURL(join(here, "web")).href + "/";
+const local = (url) => url.startsWith(web) || /^(app:\/\/pixel-shader\/|wss?:\/\/127\.0\.0\.1:47321\/|data:|blob:)/.test(url);
+const away = requests.filter((r) => !local(r.url));
+const where = (url) => (url.startsWith(web) ? "file://…/desktop/web" : url.replace(/^(\w+:\/\/[^/]+).*/, "$1"));
+console.log(`     ${requests.length} requests: ${[...new Set(requests.map((r) => where(r.url)))].join(", ")}`);
+assert.deepEqual(away, [], "requests that left the computer");
+assert.ok(requests.some((r) => r.url.startsWith("app://pixel-shader/")) && requests.some((r) => r.url.startsWith(`ws://127.0.0.1:${PORT}/s/${ase.sid}?role=web`)),
+  "the log saw the app's files and its link");
+step("every request stayed on this computer");
+
+// Quitting asks one window at a time (each window's unsaved tabs, in turn): Cancel stops the
+// quit with every window open; Don't Save lets it quit.
+const exited = new Promise((res) => app.once("exit", res));
+const windows = (await pages()).length;
+const askedBefore = asked.length;
+app.stdin.write("answer 1\nquit\n");
+await until("the question", () => asked.length > askedBefore);
+await new Promise((r) => setTimeout(r, 1500));
+assert.equal(asked.length, askedBefore + 1, `asked in several windows at once: ${asked.slice(askedBefore)}`);
+assert.equal((await pages()).length, windows, "a window closed although Cancel was picked");
+app.stdin.write("answer 2\nquit\n");
+await Promise.race([exited, new Promise((_, rej) => setTimeout(() => rej(new Error("the app didn't quit")), 30_000))]);
+step(`quitting asks one window at a time: Cancel keeps all ${windows} open, Don't Save quits`);
+cdp.close();
+ase.ws.close();
+process.exit(0);

@@ -1,0 +1,130 @@
+# Typecheck, test and build every push and pull request: the website, the relay and stats workers,
+# the Aseprite extension and the desktop app, so main isn't the first place a mistake shows up.
+# Runs on GitHub's machines with no secrets. Headless Aseprite isn't here, so the Lua checks in
+# Aseprite still run only on the Mac (npm test skips them); the desktop app's e2e plays Aseprite
+# instead. The nightly desktop release repeats its own checks before it publishes anything.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  # Daily audit: a new advisory fails this run (and emails) instead of a random PR or merge.
+  schedule:
+    - cron: "41 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      # Actions are pinned to a commit, not a tag that could be moved.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npx tsc --noEmit
+      - run: npm test
+      # Not VERCEL_ENV=production, so open [[PLACEHOLDERS]] in the legal pages only warn here.
+      - run: npm run build
+      # Known vulnerabilities in what the website ships (not dev tools). Fails only the daily run:
+      # advisories land on their own schedule, so on pushes and PRs they show in the log instead.
+      - run: npm audit --omit=dev --audit-level=moderate
+        continue-on-error: ${{ github.event_name != 'schedule' }}
+
+  # The relay and the stats each bundle the way `wrangler deploy` would, without deploying.
+  workers:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        worker: [relay, stats]
+    defaults:
+      run:
+        working-directory: ${{ matrix.worker }}
+    env:
+      WRANGLER_SEND_METRICS: "false"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: ${{ matrix.worker }}/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npx wrangler deploy --dry-run --outdir "$RUNNER_TEMP/bundle"
+
+  # Every file of the extension parses as Lua 5.4, the version in Aseprite.
+  extension:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends lua5.4 > /dev/null
+      - run: git ls-files -z -- '*.lua' | xargs -0 -n 1 luac5.4 -p
+
+  # Linux only: the nightly release builds and starts the packaged app on all three systems.
+  desktop:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            desktop/package-lock.json
+      # The desktop build uses the root's node_modules (Vite, esbuild, jszip).
+      - run: npm ci
+      - run: npm ci
+        working-directory: desktop
+        env:
+          # The object finder's runtime runs on the processor: no CUDA libraries (hundreds of MB).
+          ONNXRUNTIME_NODE_INSTALL: skip
+      # The object finder's model files, pinned and checked in models.mjs: fetched once, not per run.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: desktop/models
+          key: desktop-models-${{ hashFiles('desktop/models.mjs') }}
+      - run: npm test
+        working-directory: desktop
+      - run: npm run build
+        working-directory: desktop
+      # Ubuntu 24.04 keeps unprivileged user namespaces from Chromium's sandbox (AppArmor), and Electron
+      # then aborts on its setuid helper. Allow them on this runner, so the app runs sandboxed as on a
+      # desktop rather than with --no-sandbox.
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      # The real app with this script playing Aseprite over the built-in relay (desktop/e2e.mjs).
+      # No core dumps: the runner hands them to systemd-coredump, which keeps a crashed renderer alive
+      # for many seconds while it writes one, so the page e2e crashes on purpose wouldn't count as gone.
+      - run: ulimit -c 0 && xvfb-run -a npm run e2e
+        working-directory: desktop
+      - run: npm audit --omit=dev --audit-level=moderate
+        working-directory: desktop
+        continue-on-error: ${{ github.event_name != 'schedule' }}

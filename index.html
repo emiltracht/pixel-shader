@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Pixel Shader</title>
+    <meta name="description" content="Calm, seamless loops for pixel art: leaves rustling, water rippling, a creature breathing. Right in your browser." />
+    <!-- Search: one address for the page, and the big preview image allowed in results. -->
+    <link rel="canonical" href="https://pixel-shader.com/" />
+    <meta name="robots" content="index, follow, max-image-preview:large" />
+    <link rel="icon" href="/favicon.ico" sizes="32x32" />
+    <link rel="icon" type="image/png" href="/icon-96.png" sizes="96x96" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="manifest" href="/site.webmanifest" />
+    <meta name="theme-color" content="#090b0c" />
+    <meta name="color-scheme" content="dark" />
+    <!-- The heading's font, fetched with the page instead of after the script runs. -->
+    <link rel="preload" href="/fonts/pixel-shader-display.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="/fonts/pixel-shader-ui-7.woff2" as="font" type="font/woff2" crossorigin />
+    <!-- What the page is, for search results. Only says what the page and the Impressum already say. -->
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "WebSite",
+            "@id": "https://pixel-shader.com/#website",
+            "url": "https://pixel-shader.com/",
+            "name": "Pixel Shader",
+            "inLanguage": "en"
+          },
+          {
+            "@type": "WebApplication",
+            "@id": "https://pixel-shader.com/#app",
+            "url": "https://pixel-shader.com/",
+            "name": "Pixel Shader",
+            "description": "Calm, seamless loops for pixel art: leaves rustling, water rippling, a creature breathing. Right in your browser.",
+            "image": "https://pixel-shader.com/og.png",
+            "applicationCategory": "DesignApplication",
+            "operatingSystem": "Windows, macOS, Linux",
+            "browserRequirements": "Requires JavaScript and a mouse or trackpad.",
+            "isAccessibleForFree": true,
+            "offers": { "@type": "Offer", "price": "0", "priceCurrency": "EUR" },
+            "isPartOf": { "@id": "https://pixel-shader.com/#website" }
+          }
+        ]
+      }
+    </script>
+    <!-- Link previews. The image is public/og.png: regenerate it with `npm run og`. -->
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://pixel-shader.com/" />
+    <meta property="og:site_name" content="Pixel Shader" />
+    <meta property="og:locale" content="en_US" />
+    <meta property="og:title" content="Pixel Shader" />
+    <meta property="og:description" content="The easiest way to animate your pixel art. Calm, seamless loops, right in your browser." />
+    <meta property="og:image" content="https://pixel-shader.com/og.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="675" />
+    <meta property="og:image:alt" content="Pixel Shader: The easiest way to animate your pixel art" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Pixel Shader" />
+    <meta name="twitter:description" content="The easiest way to animate your pixel art. Calm, seamless loops, right in your browser." />
+    <meta name="twitter:image" content="https://pixel-shader.com/og.png" />
+    <meta name="twitter:image:alt" content="Pixel Shader: The easiest way to animate your pixel art" />
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

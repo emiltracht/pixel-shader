@@ -1,0 +1,43 @@
+# A short post in the Discord for every merged pull request that users would notice, written by
+# Gemini Neon from the PR (.github/discord/post.mjs). Internal work and PRs labelled `no-discord`
+# are skipped. Needs the secrets DISCORD_WEBHOOK_URL and GEMINI_API_KEY.
+# By hand: Actions > Discord post > Run workflow, or `gh workflow run discord-pr.yml -f pr=123`.
+name: Discord post
+
+on:
+  pull_request:
+    types: [closed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Pull request number
+        required: true
+      dry_run:
+        description: Only print the message
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  post:
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.merged
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          sparse-checkout: .github/discord
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: 24
+      - run: npm ci --ignore-scripts --prefix .github/discord
+      - run: node .github/discord/post.mjs
+        env:
+          PR: ${{ github.event.pull_request.number || inputs.pr }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          GITHUB_TOKEN: ${{ github.token }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}

@@ -1,0 +1,31 @@
+# Pull requests for outdated dependencies and GitHub Actions, one per folder, each grouped into a
+# single PR. Each one goes through CI and review like any other change. Waits a week after a release
+# before suggesting it, so a hijacked version has time to be caught.
+version: 2
+updates:
+  # The website and the desktop app ship their dependencies to users: weekly.
+  - package-ecosystem: npm
+    directory: /
+    schedule: { interval: weekly }
+    cooldown: { default-days: 7 }
+    groups:
+      website: { patterns: ["*"] }
+  - package-ecosystem: npm
+    directory: /desktop
+    schedule: { interval: weekly }
+    cooldown: { default-days: 7 }
+    groups:
+      desktop: { patterns: ["*"] }
+  # Build tools only (wrangler, types): monthly.
+  - package-ecosystem: npm
+    directories: [/relay, /stats]
+    schedule: { interval: monthly }
+    cooldown: { default-days: 7 }
+    groups:
+      workers: { patterns: ["*"] }
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: monthly }
+    cooldown: { default-days: 7 }
+    groups:
+      actions: { patterns: ["*"] }

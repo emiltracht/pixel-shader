@@ -1,0 +1,26 @@
+{
+  // Pixel Shader relay: passes encrypted messages between the Aseprite
+  // extension and the web app. It can't read them (the key never reaches it)
+  // and stores nothing.
+  "name": "pixel-shader-relay",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-09-30",
+  "durable_objects": {
+    "bindings": [{ "name": "SESSIONS", "class_name": "Session" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Session"] }],
+  // Per address (IPv6: per /64) per minute: joins (opening the link, a reload
+  // and a few reconnects stay far below it; a script opening sessions
+  // doesn't), and messages over all its sockets (2000 chunks is more than
+  // the largest message, 320 MiB).
+  "ratelimits": [
+    { "name": "JOIN_LIMITER", "namespace_id": "1001", "simple": { "limit": 20, "period": 60 } },
+    { "name": "TRAFFIC_LIMIT", "namespace_id": "1002", "simple": { "limit": 2000, "period": 60 } }
+  ],
+  "vars": {
+    // Websites allowed to join a session as the web app, comma separated.
+    "ALLOWED_ORIGINS": "https://pixel-shader.com,https://www.pixel-shader.com,https://pixel-shader-seven.vercel.app"
+  },
+  // No request logs or traces are kept.
+  "observability": { "enabled": false }
+}

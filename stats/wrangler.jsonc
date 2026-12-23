@@ -1,0 +1,21 @@
+{
+  // Pixel Shader usage stats: daily counts of what the app is used for, and
+  // a dashboard behind a password. Keeps no IP addresses, IDs or art.
+  "name": "pixel-shader-stats",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-09-30",
+  // `npx wrangler d1 create pixel-shader-stats` prints the id (see README).
+  "d1_databases": [{ "binding": "DB", "database_name": "pixel-shader-stats", "database_id": "65effee2-9590-4fba-9909-f7bb03fdf765" }],
+  // Per address (IPv6: per /64) per minute: events (a busy session sends a
+  // handful), and dashboard requests (right password or not).
+  "ratelimits": [
+    { "name": "EVENT_LIMIT", "namespace_id": "2001", "simple": { "limit": 60, "period": 60 } },
+    { "name": "LOGIN_LIMIT", "namespace_id": "2002", "simple": { "limit": 30, "period": 60 } }
+  ],
+  "vars": {
+    // Websites whose events are counted, comma separated.
+    "ALLOWED_ORIGINS": "https://pixel-shader.com,https://www.pixel-shader.com,https://pixel-shader-seven.vercel.app"
+  },
+  // No request logs or traces are kept.
+  "observability": { "enabled": false }
+}
