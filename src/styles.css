@@ -521,12 +521,13 @@
 /* Nodes panel: React Flow's own cursors as the app's pixel sprites (the
    canvas is a plain arrow; nodes grab; wires and selectable things point). */
 .react-flow .react-flow__pane,
-.react-flow .react-flow__pane.draggable,
+.react-flow .react-flow__pane.draggable::before,
 .react-flow .react-flow__pane.selection,
+.react-flow .react-flow__pane.selection::before,
 .react-flow .react-flow__node {
   cursor: var(--pc-default, image-set(url(/cursor/default.png) 1.2x) 1 1), default;
 }
-.react-flow .react-flow__pane.dragging,
+.react-flow .react-flow__pane.dragging::before,
 .react-flow .react-flow__node.draggable.dragging {
   cursor: var(--pc-grabbing, url(/cursor/grabbing.png) 13 13), grabbing;
 }

@@ -1,5 +1,5 @@
 import { memo, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { BaseEdge, EdgeLabelRenderer, Handle, Position, getBezierPath, useStore as useFlowStore, useUpdateNodeInternals, type Edge, type EdgeProps, type Node, type NodeProps } from "@xyflow/react";
+import { BaseEdge, EdgeLabelRenderer, Handle, Position, getBezierPath, useUpdateNodeInternals, useViewportStore, type Edge, type EdgeProps, type Node, type NodeProps } from "@xyflow/react";
 import { getBehaviour, param, paramVisible, type ParamDef } from "../engine/behaviours";
 import { isKeyed } from "../engine/keys";
 import { NODE_LABEL, SPATIAL, envFor, nodeFn, signalReaches, socketOf, zoneCycles, type NodeType, type Place, type SNode, type SocketDef } from "../engine/sockets";
@@ -251,7 +251,7 @@ function RerouteNode({ data, selected }: NodeProps<Node<SrcData>>) {
 /** Drag the right edge to make a node wider or narrower (saved). */
 function WidthGrip({ id, width, live, setLive }: { id: string; width: number; live: number | null; setLive: (w: number | null) => void }) {
   const { target } = useCtx();
-  const zoom = useFlowStore((st) => st.transform[2]);
+  const zoom = useViewportStore((st) => st.transform[2]);
   const drag = useRef<{ x: number; w: number } | null>(null);
   return (
     <div
@@ -582,7 +582,7 @@ type FrameData = { frame: GraphFrame };
 const FrameNode = memo(function FrameNode({ data, selected }: NodeProps<Node<FrameData>>) {
   const { frame } = data;
   const { target } = useCtx();
-  const zoom = useFlowStore((st) => st.transform[2]);
+  const zoom = useViewportStore((st) => st.transform[2]);
   const [editing, setEditing] = useState(false);
   const [live, setLive] = useState<{ w: number; h: number } | null>(null);
   const drag = useRef<{ x: number; y: number; w: number; h: number } | null>(null);
