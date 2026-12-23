@@ -5,9 +5,8 @@ import { KeyButton, useZoneNow } from "./Keyframes";
 import { keyable } from "../engine/keys";
 import { plugged, socketsOf } from "../engine/sockets";
 import { BOX, disconnect, openNodes, plugName } from "./nodesUI";
-import { CARRIERS, CLIP_BASES, LIGHT_MODES, canRide, clipBase, getBehaviour, isClipped, isWholeLayer, markedPaint, param, paramVisible, type BehaviourDef, type ParamDef } from "../engine/behaviours";
-import { frameCount, type BehaviourId, type Stamp, type Zone } from "../engine/types";
-import { cycles } from "../engine/util";
+import { CARRIERS, CLIP_BASES, canRide, clipBase, getBehaviour, isClipped, isWholeLayer, markedPaint, param, paramVisible, type BehaviourDef, type ParamDef } from "../engine/behaviours";
+import { frameCount, type Stamp, type Zone } from "../engine/types";
 import { stateOf } from "../engine/modes";
 import { pixelsToCanvas } from "../io";
 import { compiledZones, useCompileTick } from "../runtime";
@@ -15,6 +14,7 @@ import { useShallow } from "zustand/react/shallow";
 import { usePrefs } from "../shortcuts";
 import { belowOf, hoverZone, selectedZone, unhoverList, stackBlock, useStore, zoneCounts } from "../store";
 import { useFont } from "../theme";
+import { GROUP_ORDER, formatValue, groupOf, groupTitle, usesColour, type GroupId } from "../zoneUI";
 import {
   ChevronIcon, CloseIcon, CopyIcon, DiceIcon, DotsIcon, DownIcon, NodesIcon, PickerIcon, ResetIcon, SoloIcon, StackIcon, TrashIcon, UpIcon,
 } from "../ui/icons";
@@ -35,50 +35,6 @@ export function Inspector() {
       <ExportBar />
     </aside>
   );
-}
-
-/**
- * The zone's settings, in groups that read the same in every behaviour.
- * Anything not claimed by another group belongs to the first one.
- */
-type GroupId = "main" | "direction" | "pieces" | "smoothing" | "more";
-const GROUP_PARAMS: Partial<Record<GroupId, Set<string>>> = {
-  // Where it goes, and how the wind behaves on the way.
-  direction: new Set(["direction", "gusts", "spread"]),
-  pieces: new Set(["split", "pieceSize", "variation", "stagger"]),
-  // Both take the stiffness out: Wave rolls through each piece, Feather fades each step.
-  smoothing: new Set(["wave", "waveFrom", "waveDir", "waveHold", "waveBand", "feather", "inbetween"]),
-};
-const GROUP_ORDER: GroupId[] = ["main", "direction", "pieces", "smoothing", "more"];
-/** Behaviours that light or recolour instead of moving pixels: their first group is the Effect. */
-const EFFECT_ONLY = new Set<BehaviourId>(["shine", "sparkle", "glow", "shimmer", "cycle", ...LIGHT_MODES]);
-
-function groupOf(p: ParamDef, def: BehaviourDef): GroupId {
-  // Which way it goes is never a fine detail: the dial gets its own group, near the top.
-  if (p.id === "direction" && p.kind === "angle") return "direction";
-  if (def.id === "rays" && ["layout", "sourceX", "sourceY", "opening", "variety"].includes(p.id)) return "direction";
-  if (p.advanced) return "more";
-  if (GROUP_PARAMS.smoothing!.has(p.id)) return "smoothing";
-  // The direction's own group, named after it ("Wind", "Falls toward"…), when it has a dial.
-  if (GROUP_PARAMS.direction!.has(p.id) && def.params.some((q) => q.id === "direction" && q.kind === "angle")) return "direction";
-  // Variation, stagger… only make a Pieces group where there are pieces to split.
-  if (GROUP_PARAMS.pieces!.has(p.id) && def.params.some((q) => q.id === "split")) return "pieces";
-  return "main";
-}
-
-function groupTitle(g: GroupId, def: BehaviourDef) {
-  switch (g) {
-    case "main":
-      return EFFECT_ONLY.has(def.id) ? "Effect" : "Motion";
-    case "direction":
-      return def.params.find((p) => p.id === "direction")!.label;
-    case "pieces":
-      return "Pieces";
-    case "smoothing":
-      return "Smoothing";
-    case "more":
-      return "Fine-tune";
-  }
 }
 
 const ARROWS: [number, string][] = [[0, "→"], [45, "↗"], [90, "↑"], [135, "↖"], [180, "←"], [225, "↙"], [270, "↓"], [315, "↘"]];
@@ -422,12 +378,7 @@ function ZoneInspector({ zone }: { zone: Zone }) {
               )}
               {i === 0 && (
                 <>
-                  {((zone.behaviour === "particles" && (param(zone.params, def, "style") === 0 || param(zone.params, def, "colours") === 1)) || zone.behaviour === "glow" ||
-                    (zone.behaviour === "falling" && param(zone.params, def, "colours") === 1) ||
-                    (zone.behaviour === "drip" && param(zone.params, def, "colours") === 1) ||
-                    (zone.behaviour === "smoke" && param(zone.params, def, "colours") === 3) ||
-                    ((zone.behaviour === "shine" || zone.behaviour === "sparkle") && param(zone.params, def, "light") !== 1) ||
-                    (LIGHT_MODES.includes(zone.behaviour) && param(zone.params, def, "tint") === 1)) && <ColorRow zone={zone} />}
+                  {usesColour(zone, def) && <ColorRow zone={zone} />}
                   {zone.behaviour === "stars" && <StarsPanel zone={zone} labelsVersion={v.labelsVersion} />}
                   {(zone.behaviour === "rain" || zone.behaviour === "snow") && <PrecipPanel zone={zone} labelsVersion={v.labelsVersion} />}
                 </>
@@ -506,31 +457,6 @@ function PaintedTree({ zone }: { zone: Zone }) {
       </div>
     </div>
   );
-}
-
-export function formatValue(p: ParamDef, v: number, loopSeconds: number) {
-  switch (p.format) {
-    case "px":
-      // A keyed value can sit just below 0: never show "-0".
-      return `${(p.step >= 1 ? Math.round(v) : Math.round(v * 10) / 10) || 0} px`;
-    case "cycles": {
-      // What actually plays: the speed snapped to whole cycles of this loop.
-      const n = cycles(v, loopSeconds);
-      const period = loopSeconds / n;
-      return `every ${period < 1 ? period.toFixed(2) : period.toFixed(1)}s`;
-    }
-    case "pct":
-      // Fine steps show a decimal while small.
-      return p.step < 0.01 && v < 0.1 ? `${(v * 100).toFixed(1)}%` : `${Math.round(v * 100)}%`;
-    case "deg":
-      return `${p.step >= 1 ? v.toFixed(0) : v.toFixed(1)}°`;
-    case "steps":
-      return `${v} step${v === 1 ? "" : "s"}`;
-    case "rows":
-      return `${v} ${p.id === "waveLength" ? "px" : v === 1 ? "row" : "rows"}`;
-    default:
-      return p.step >= 1 ? String(Math.round(v)) : v.toFixed(2);
-  }
 }
 
 /** One setting. `bare` leaves out the label: just the direction dial. */

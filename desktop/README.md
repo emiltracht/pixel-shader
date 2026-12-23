@@ -1,7 +1,7 @@
 # Pixel Shader desktop app
 
 The web app in an Electron window, with the Aseprite relay built in, so
-everything works offline, including *Animate with Pixel Shader…* in
+everything works offline, including *Pixel Shader in Browser or App* in
 Aseprite. It's an addition to the website, not a replacement.
 
 ```sh
@@ -66,7 +66,7 @@ Each time it starts, the packaged app also writes where it is to
 `Pixel Shader/aseprite-app` (the `.app` on macOS, the AppImage or `.exe`
 elsewhere), so the extension can start it.
 
-*Edit › FX › Pixel Shader Settings…* picks *Automatic* (the default),
+*Edit › FX › Pixel Shader Settings* picks *Automatic* (the default),
 *Pixel Shader app* or *Browser*. *Automatic* uses the app while it runs (its
 token file is there) and the website otherwise; a token a crash left behind
 only means the connection is refused, and it falls back to the website.

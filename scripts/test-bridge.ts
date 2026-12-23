@@ -1,4 +1,5 @@
 import { pathToFileURL } from "node:url";
+import { findAseprite } from "./find-aseprite";
 import { groupedChecks } from "./test-checks";
 // The Aseprite bridge, checked across both languages: the Lua side
 // (aseprite/pixel-shader) runs inside Aseprite in batch mode and must agree
@@ -15,8 +16,8 @@ import { groupedChecks } from "./test-checks";
 // Lua checks are skipped when Aseprite isn't installed (set ASEPRITE to its binary).
 import { chacha20poly1305 } from "@noble/ciphers/chacha.js";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, writeFileSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir, homedir } from "node:os";
+import { mkdtempSync, writeFileSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import JSZip from "jszip";
@@ -400,15 +401,7 @@ const rejects = (fn: () => unknown) => {
 }
 
 report("unfinished messages are capped");
-const bin = [
-  process.env.ASEPRITE,
-  join(homedir(), ".local/bin/aseprite"),
-  "/usr/local/bin/aseprite",
-  "/usr/bin/aseprite",
-  join(homedir(), "Library/Application Support/Steam/steamapps/common/Aseprite/Aseprite.app/Contents/MacOS/aseprite"),
-  "/Applications/Aseprite.app/Contents/MacOS/aseprite",
-  "C:/Program Files/Aseprite/Aseprite.exe",
-].find((p) => p && existsSync(p));
+const bin = findAseprite();
 
 if (!bin) {
   console.log("bridge: Aseprite not found, Lua checks skipped (set ASEPRITE=/path/to/aseprite)");

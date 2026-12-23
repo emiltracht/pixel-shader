@@ -11,7 +11,7 @@ import { hasWork, markEdited, markSaved, unsaved, useSaved } from "../saved";
 /**
  * The live link to the Aseprite extension.
  *
- * "Animate with Pixel Shader" in Aseprite opens the app at
+ * "Pixel Shader in Browser or App" in Aseprite opens the app at
  *   #aseprite=<session id>.<key>
  * The key stays in this tab (the fragment never goes to a server, and it's
  * removed from the address bar at once); both sides meet at the relay under
@@ -230,7 +230,7 @@ async function takeLink() {
     // Out of the address bar (and history) before anything else.
     history.replaceState(null, "", location.pathname + location.search);
     const link = parseLink(hash);
-    if (!link) return useBridge.setState({ active: true, status: "error", error: "That link from Aseprite is damaged. Run Animate with Pixel Shader again." });
+    if (!link) return useBridge.setState({ active: true, status: "error", error: "That link from Aseprite is damaged. Run the command in Aseprite again." });
     // The same session sent again (Open browser in Aseprite) keeps its tab, and so does
     // one this window has nothing for whose tab the desktop app restored after a restart.
     const kept = saved?.sid === link.sid ? (saved.key === link.key ? saved : null) : resumed(link.sid);
@@ -413,7 +413,7 @@ export async function exportToAseprite(): Promise<void> {
   const s = useStore.getState();
   if (b.busy || !b.tabId || s.activeTab !== b.tabId || !s.image) return;
   if (b.status !== "connected") {
-    s.fail("Aseprite isn't connected. Keep its Pixel Shader window open, or run Animate with Pixel Shader again.");
+    s.fail("Aseprite isn't connected. Keep its Pixel Shader window open, or run the command there again.");
     return;
   }
   useBridge.setState({ busy: true });

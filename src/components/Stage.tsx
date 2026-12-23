@@ -3,13 +3,13 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { create } from "zustand";
 import { getBehaviour, markedPaint, param, stackRiders, zoneColor } from "../engine/behaviours";
 import { frameCount, type PixelImage, type Zone } from "../engine/types";
-import { A, hash, packedToHex } from "../engine/util";
+import { A, packedToHex } from "../engine/util";
 import { smokeMouth } from "../engine/smoke";
 import { emitterSource } from "../engine/emitter";
 import { pickStamp } from "../engine/stars";
-import type { CompiledZone } from "../engine/compile";
 import { stateOf } from "../engine/modes";
 import { allLayers, compiledZones, drawAhead, latestDrawn, layerStack, previewFrame, releaseFrames, renderComposite, useCompileTick, type LayerLike, type StackLayer } from "../runtime";
+import { edgeRuns, hsl, markHue, paintPieces } from "../overlay";
 import { brushOffsets, lassoIndices, magicWand, rectIndices, strokeIndices } from "../selection";
 import { objectAt } from "../smartSelect";
 import { aiAhead, aiAvailable, aiObjectAt, aiObjectLater, aiPrepare, aiReleaseSoon, useAi } from "../aiSelect";
@@ -385,31 +385,13 @@ export function Stage() {
     if (piecesShown && sel) {
       const cz = compiledZones(s, s.labelsVersion).get(sel.id);
       if (cz) {
-        // Pieces grown from a hand-made mark take that mark's colour, so a
-        // stroke and the piece it makes match (also while still drawing).
-        const markOf = new Map<number, number>();
-        for (let k = 0; k < cz.px.length; k++) {
-          const m = s.pieces[cz.px[k]];
-          if (m && !markOf.has(cz.piece[k])) markOf.set(cz.piece[k], m);
-        }
-        const hueOf = (p: number) => (markOf.has(p) ? hash(markOf.get(p)!, 7) : hash(p + 1000, 7)) * 360;
-        for (let k = 0; k < cz.px.length; k++) {
-          const p = cz.piece[k];
-          const [r, g, b] = hsl(hueOf(p), 0.75, 0.6);
-          // Darken the piece border so adjacent pieces read as separate.
-          const i = cz.px[k];
-          const x = cz.xs[k];
-          const edge =
-            (x > 0 && cz.inZone[i - 1] && pieceAt(cz, i - 1) !== p) ||
-            (cz.inZone[i - w] && pieceAt(cz, i - w) !== p);
-          put(i, edge ? [255, 255, 255] : [r, g, b], edge ? 0.7 : 0.3);
-        }
+        paintPieces(cz, s.pieces, w, put);
       }
       if (s.tool === "pieces") {
         // The marks themselves, solid.
         for (let i = 0; i < s.pieces.length; i++) {
           const m = s.pieces[i];
-          if (m && (s.labels[i] === sel.id || s.fx[sel.id]?.[i])) put(i, hsl(hash(m, 7) * 360, 0.8, 0.62), 0.9);
+          if (m && (s.labels[i] === sel.id || s.fx[sel.id]?.[i])) put(i, hsl(markHue(m), 0.8, 0.62), 0.9);
         }
       }
     }
@@ -972,30 +954,9 @@ export function Stage() {
  * pixels. Each run of edges in a row or column becomes one segment.
  */
 function edgePath(inside: Uint8Array, w: number, h: number) {
-  const at = (x: number, y: number) => (x >= 0 && y >= 0 && x < w && y < h ? inside[y * w + x] : 0);
+  const runs = edgeRuns(inside, w, h);
   let path = "";
-  for (let y = 0; y <= h; y++) {
-    let start = -1;
-    for (let x = 0; x <= w; x++) {
-      const edge = x < w && at(x, y - 1) !== at(x, y);
-      if (edge && start < 0) start = x;
-      else if (!edge && start >= 0) {
-        path += `M${start} ${y}h${x - start}`;
-        start = -1;
-      }
-    }
-  }
-  for (let x = 0; x <= w; x++) {
-    let start = -1;
-    for (let y = 0; y <= h; y++) {
-      const edge = y < h && at(x - 1, y) !== at(x, y);
-      if (edge && start < 0) start = y;
-      else if (!edge && start >= 0) {
-        path += `M${x} ${start}v${y - start}`;
-        start = -1;
-      }
-    }
-  }
+  for (let i = 0; i < runs.length; i += 4) path += `M${runs[i]} ${runs[i + 1]}${runs[i + 3] ? "v" : "h"}${runs[i + 2]}`;
   return path;
 }
 
@@ -1636,26 +1597,6 @@ function DriftGuide({ zoom }: { zoom: number }) {
       </g>
     </svg>
   );
-}
-
-function pieceAt(cz: CompiledZone, i: number) {
-  // Lazily build an image-index → piece lookup for border detection.
-  const anyCz = cz as typeof cz & { _pieceAt?: Int32Array };
-  if (!anyCz._pieceAt) {
-    const m = new Int32Array(cz.inZone.length).fill(-1);
-    for (let k = 0; k < cz.px.length; k++) m[cz.px[k]] = cz.piece[k];
-    anyCz._pieceAt = m;
-  }
-  return anyCz._pieceAt[i];
-}
-
-function hsl(h: number, s: number, l: number): [number, number, number] {
-  const a = s * Math.min(l, 1 - l);
-  const f = (n: number) => {
-    const k = (n + h / 30) % 12;
-    return Math.round(255 * (l - a * Math.max(-1, Math.min(k - 3, 9 - k, 1))));
-  };
-  return [f(0), f(8), f(4)];
 }
 
 /** Entering full view says, for a moment, how to leave it. */

@@ -35,7 +35,7 @@ export function AsepriteLink() {
       </button>
     </Tip>
     {b.outdated && (
-      <Tip label={`Your extension is ${b.outdated}; the new one is ${__EXTENSION_VERSION__}. Download it and double-click it: Aseprite installs it over the old one. Then run Animate with Pixel Shader again.`} side="bottom">
+      <Tip label={`Your extension is ${b.outdated}; the new one is ${__EXTENSION_VERSION__}. Download it and double-click it: Aseprite installs it over the old one. Then run Pixel Shader in Browser or App.`} side="bottom">
         <button
           type="button"
           onClick={downloadExtension}
@@ -66,7 +66,7 @@ export function AsepriteWaiting() {
         {b.status !== "error" && (
           <p className="mt-3 text-small text-muted">
             Nothing after a few seconds? In Aseprite's Pixel Shader window, click Send art again. If that window is gone, run
-            Edit &gt; FX &gt; Animate with Pixel Shader again.
+            Edit &gt; FX &gt; Pixel Shader in Browser or App.
           </p>
         )}
       </div>

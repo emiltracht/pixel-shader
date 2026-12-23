@@ -11,7 +11,8 @@ import logo from "../assets/logo.png";
 import { LegalLinks } from "./LegalLinks";
 import { useShortcutList } from "./Overlays";
 import { Starfield } from "./Starfield";
-import { GROUPS, KindTag } from "./ZonesPanel";
+import { KindTag } from "./ZonesPanel";
+import { GROUPS } from "../zoneUI";
 import { count } from "../stats";
 
 const isMac = typeof navigator !== "undefined" && /Mac/.test(navigator.platform);
@@ -308,9 +309,14 @@ export function Guide() {
               <a href="/pixel-shader.aseprite-extension" download className="text-accent hover:underline" onClick={() => count("extension")}>
                 extension
               </a>{" "}
-              you never leave Aseprite for long. Install it under Edit › Preferences › Extensions › Add Extension, then
-              run Edit › FX › Animate with Pixel Shader on any sprite. It opens here, connected; when you're done,
-              Export to Aseprite writes the frames back.
+              you never leave Aseprite. Install it under Edit › Preferences › Extensions › Add Extension and
+              run Edit › FX › Pixel Shader. Add picks an animation, you paint where it goes right on the playing
+              preview, and Write to Sprite adds it as frames. The tools and shortcuts are the ones from here.
+            </P>
+            <P>
+              For nodes, run Edit › FX › Pixel Shader in Browser or App. The sprite opens here,
+              connected; when you're done, Export to Aseprite writes the frames back. What you made in one opens in
+              the other.
             </P>
             <P>
               Your own layers stay untouched in a Source group. Each animated layer plays on a new layer right above

@@ -1,29 +1,49 @@
--- Pixel Shader for Aseprite: animate the sprite in the Pixel Shader web app
--- and bring the result back: each animated layer plays right above your
--- layer, which stays as it is. See https://pixel-shader.com/guide.html.
+-- Pixel Shader for Aseprite: animate the sprite in a window here, or in the
+-- Pixel Shader app and bring the result back. Each animated layer plays right
+-- above your layer, which stays as it is. See https://pixel-shader.com/guide.html.
 
 local M = {}
-local Link
+local Link, Editor
 
 function init(plugin)
   local function load(file) return dofile(app.fs.joinPath(plugin.path, file)) end
+  M.path = plugin.path
   M.crypto = load("crypto.lua")
   M.wire = load("wire.lua")
   M.sprite = load("sprite.lua")
   M.config = load("config.lua")
+  M.common = load("common.lua")(M)
+  M.ui = load("ui.lua")(load("icons.lua"))
+  M.canvas = load("canvas.lua")(M)
   Link = load("link.lua")(M)
+  Editor = load("editor.lua")(M)
+
+  plugin:newCommand {
+    id = "PixelShaderEditor",
+    title = "Pixel Shader",
+    group = "edit_fx",
+    onenabled = function() return app.sprite ~= nil end,
+    onclick = function()
+      Link.stop()
+      Editor.start(plugin.preferences)
+    end,
+  }
 
   plugin:newCommand {
     id = "PixelShaderAnimate",
-    title = "Animate with Pixel Shader…",
+    title = "Pixel Shader in Browser or App",
     group = "edit_fx",
     onenabled = function() return app.sprite ~= nil end,
-    onclick = function() Link.start(plugin.preferences) end,
+    onclick = function()
+      -- Both write the same animation: one window at a time.
+      Editor.stop()
+      Link.start(plugin.preferences)
+    end,
   }
 
   plugin:newCommand {
     id = "PixelShaderSettings",
-    title = "Pixel Shader Settings…",
+    title = "Pixel Shader Settings",
     group = "edit_fx",
     onclick = function()
       local p = plugin.preferences
@@ -43,5 +63,6 @@ function init(plugin)
 end
 
 function exit(plugin)
+  if Editor then Editor.stop(true) end
   if Link then Link.stop() end
 end

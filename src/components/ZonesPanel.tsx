@@ -1,30 +1,19 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { EFFECTS, LIGHT_MODES, getBehaviour } from "../engine/behaviours";
+import { EFFECTS, getBehaviour } from "../engine/behaviours";
 import type { BehaviourId } from "../engine/types";
 import { Tip, cn } from "../ui/primitives";
 import { ModeIcon } from "../ui/ModeIcon";
 import type { ModeKind } from "../theme";
 import { PRESETS, type Preset } from "../presets";
 import { effectOnly, handDrawn, useStore } from "../store";
+import { GROUPS } from "../zoneUI";
 
-type PickerTab = "natural" | "classic" | "presets";
 /** The picker's tabs: modes that move the art's pixels, effects that draw over it, and presets. */
 type ViewTab = "move" | "fx" | "presets";
 const tabOf = (id: BehaviourId): ViewTab => (EFFECTS.has(id) ? "fx" : "move");
 /** The groups as one tab shows them: only its kind of mode, empty groups left out. */
 const groupsFor = (tab: ViewTab) =>
   GROUPS.map((g) => ({ label: g.label, ids: g.ids.filter((id) => tabOf(id) === tab) })).filter((g) => g.ids.length);
-
-export const GROUPS: { tab: PickerTab; label: string; ids: BehaviourId[] }[] = [
-  { tab: "natural", label: "Nature", ids: ["leaves", "falling", "rain", "snow", "drip", "grass", "hanging", "wind", "water", "clouds"] },
-  { tab: "natural", label: "Life", ids: ["breathe", "bob", "boil"] },
-  { tab: "natural", label: "Light", ids: LIGHT_MODES },
-  { tab: "natural", label: "Fire, smoke & sparkle", ids: ["fire", "smoke", "flicker", "shimmer", "cycle", "stars", "particles"] },
-  { tab: "natural", label: "UI & items", ids: ["shine", "sparkle", "glow", "letters"] },
-  { tab: "classic", label: "Stretch & squash", ids: ["stretch", "bounce", "pulse"] },
-  { tab: "classic", label: "Turn & sway", ids: ["rotate", "lean", "turn", "wave"] },
-  { tab: "classic", label: "Fade", ids: ["dissolve"] },
-];
 
 let lastTab: ViewTab = "move";
 

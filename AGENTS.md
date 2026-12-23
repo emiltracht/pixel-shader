@@ -1,8 +1,8 @@
 # Pixel Shader: engineering notes
 
 For anyone changing the code, coding agents included. Pixel Shader makes calm, seamless loops for
-pixel art: a Vite + React 19 + TypeScript + zustand web app, an Aseprite extension (Lua) linked to
-it through an end-to-end-encrypted relay, and an Electron desktop app.
+pixel art: a Vite + React 19 + TypeScript + zustand web app, an Aseprite extension (Lua) that runs
+the same engine in its own window and links to the app through an end-to-end-encrypted relay, and an Electron desktop app.
 
 ## Project map
 
@@ -21,8 +21,9 @@ To see how a mode is wired, grep its id with the quotes: `git grep -n '"drip"'`.
 | Presets, demo art | `src/presets.ts`, `src/assets/demo/`, `src/assets/gallery/`, `src/sample.ts` |
 | Landing and guide | `src/components/Welcome.tsx`, `Gallery.tsx`, `Starfield.tsx`, `Guide.tsx`; `src/components/landing.css` |
 | Aseprite link | Extension `aseprite/pixel-shader/` (Lua); app side `src/bridge/` (`wire.ts` crypto, `session.ts`, `convert.ts`, `extension.ts` version check); relay `relay/` (Cloudflare Worker) |
+| Window inside Aseprite | `aseprite/pixel-shader/`: `editor.lua` (layers, settings, playing, writing), `canvas.lua` (the picture and its tools), `ui.lua` (controls); its engine is `src/native/` (`index.ts`, `paint.ts` strokes and wand, `tracks.ts` keys, `guides.ts` handles, `tree.ts` layers) and everything it imports, compiled to Lua by `scripts/lua/compile.mjs` (runtime in `runtime.lua`); logic shared with the web app in `src/zoneUI.ts` and `src/overlay.ts` |
 | Desktop | `desktop/` (own `package.json`; released nightly when the app changed, or `gh workflow run desktop-release.yml`) |
-| Tests | `scripts/test.mjs` runs `test-engine.ts` (per-mode checks, Wave, old files), `test-bridge.ts`, `test-ase-export.ts`, `test-stats.ts`, `test-unit.ts`; `scripts/defaults.json` |
+| Tests | `scripts/test.mjs` runs `test-engine.ts` (per-mode checks, Wave, old files), `test-bridge.ts`, `test-ase-export.ts`, `test-stats.ts`, `test-unit.ts`, `test-native.ts` (the Lua engine draws the same pixels), `test-window.ts` (the window inside Aseprite); `scripts/defaults.json` |
 
 **Adding a mode.** Copy the closest existing mode and go down this list:
 
@@ -85,6 +86,17 @@ reach older Aseprite files, projects or autosaves on its own:
 
 ## Aseprite extension
 
+- Modes, params and presets show up in the window inside Aseprite on their own: it runs the engine's
+  TypeScript, compiled to Lua at build time. The compiler refuses what it can't translate and says
+  where; write it more plainly, or teach `scripts/lua/compile.mjs`. A regular expression goes in its
+  `REGEX` and in `runtime.lua`.
+- `npm test` compares a part of the Lua engine's frames with the TypeScript ones; `ALL=1 npm test`
+  (and CI) compares them all. Run that after changing the engine or the compiler.
+- The window's tests find controls by the `name` they're drawn with. `SHOTS=dir` keeps pictures of
+  the window: look at them after changing it.
+- The window never opens a file, runs a command or uses the network: Aseprite asks the user for
+  permission each time. What it needs is built into the Lua (`icons.lua`).
+
 - Any change to `aseprite/pixel-shader/` bumps `version` in its `package.json`. The app asks anyone
   with an older one to update (`src/bridge/extension.ts`). When the app starts sending something an
   older extension can't write, keep the old way working for it too (the sprite message says what
@@ -92,5 +104,5 @@ reach older Aseprite files, projects or autosaves on its own:
   extension again: say so in the PR.
 - Source layers stay untouched on export, and the relay must never be able to read the art.
 - `npm test` runs the extension's Lua in headless Aseprite when it's installed
-  (`scripts/test-bridge.ts` has the paths it looks in) and skips those checks otherwise: say so in
+  (`scripts/find-aseprite.ts` has the paths it looks in) and skips those checks otherwise: say so in
   the PR if they didn't run.

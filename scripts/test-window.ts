@@ -1,0 +1,52 @@
+// The editor window inside Aseprite, used as a person would, headless: the
+// extension as it's packed, with a stand-in for Aseprite's windows
+// (scripts/lua/window.lua) that draws them into images. Skipped when Aseprite
+// isn't installed.
+//
+//   SHOTS=dir   keeps pictures of the window there
+//   QUICK=1     every fourth mode
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { makeSampleDoc } from "../src/sample";
+import { findAseprite } from "./find-aseprite";
+
+export async function run() {
+  const bin = findAseprite();
+  const data = bin && [join(dirname(bin), "../Resources/data"), join(dirname(bin), "data"), join(dirname(bin), "../share/aseprite/data"), "/usr/share/aseprite/data"].find((d) => existsSync(join(d, "extensions/aseprite-theme/theme.xml")));
+  if (!bin || !data) return { failed: false, out: "window: Aseprite not found, not checked\n" };
+  const { extensionFiles } = (await import(join(process.cwd(), "scripts/build-extension.mjs"))) as { extensionFiles: () => Map<string, Uint8Array> };
+  const dir = mkdtempSync(join(tmpdir(), "ps-window-"));
+  try {
+    const ext = join(dir, "ext");
+    for (const [f, bytes] of extensionFiles()) {
+      mkdirSync(dirname(join(ext, f)), { recursive: true });
+      writeFileSync(join(ext, f), bytes);
+    }
+    writeFileSync(join(ext, "config.lua"), 'return { appUrl = "https://pixel-shader.com", relayUrl = "", version = "0.0.0" }');
+    const { w, h, data: px } = makeSampleDoc().image!;
+    writeFileSync(join(dir, "scene.bin"), new Uint8Array(px.buffer, px.byteOffset, px.byteLength));
+    const q = (s: string) => JSON.stringify(s);
+    writeFileSync(join(dir, "run.lua"), `ROOT, EXT, DATA, OUT, SHOTS, QUICK, SCENE = ${q(process.cwd())}, ${q(ext)}, ${q(data)}, ${q(join(dir, "out.txt"))}, ${q(process.env.SHOTS ?? "")}, ${!!process.env.QUICK}, { ${q(join(dir, "scene.bin"))}, ${w}, ${h} }
+dofile(ROOT .. "/scripts/lua/window-test.lua")`);
+    let printed = "";
+    try {
+      printed = execFileSync(bin, ["-b", "--script", join(dir, "run.lua")], { stdio: "pipe", encoding: "utf8" });
+    } catch (e) {
+      printed = String((e as { stdout?: string }).stdout ?? e);
+    }
+    const out = existsSync(join(dir, "out.txt")) ? readFileSync(join(dir, "out.txt"), "utf8") : "";
+    const done = out.includes("done\n");
+    return { failed: !done || /^FAIL/m.test(out), out: out.replace("done\n", "") + (done ? "" : `FAIL window: the script stopped early\n${printed}\n`) };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  const { failed, out } = await run();
+  process.stdout.write(out);
+  process.exit(failed ? 1 : 0);
+}
