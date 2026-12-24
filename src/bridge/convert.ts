@@ -514,8 +514,6 @@ export function docToProject(doc: Doc, cels: CelInfo): string {
 /** One animated layer's frames: run-length encoded pixels with their place, or "same as frame k". */
 type FrameOut = { rle: number; x: number; y: number; w: number; h: number } | { same: number };
 
-
-
 export interface ResultHeader {
   t: "result";
   fps: number;
@@ -545,44 +543,87 @@ export interface ResultHeader {
  * otherwise they stay in the layer.
  */
 export function docToResult(doc: Doc, labelsVersion: number, cels: CelInfo, opts: { fxLayers?: boolean } = {}): { header: ResultHeader; blobs: Uint8Array[] } {
+  const { header, frames } = resultOf(doc, labelsVersion, cels, opts, rlePixels, sameNumbers);
+  return { header, blobs: frames };
+}
+
+/**
+ * `docToResult` for who writes it right here: nothing to send, so the frames
+ * are left as they are (their pixels' bytes), `header`'s `rle` counting them.
+ */
+export function docToPixels(doc: Doc, labelsVersion: number, cels: CelInfo): { header: ResultHeader; frames: ArrayBufferLike[] } {
+  return resultOf(doc, labelsVersion, cels, { fxLayers: true }, (crop) => crop.buffer, (a, b) => sameNumbers(new Uint32Array(a), new Uint32Array(b)));
+}
+
+function sameNumbers(a: Uint8Array | Uint32Array, b: Uint8Array | Uint32Array) {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+/** A layer's frames, taken one at a time: cropped to what's drawn, a repeat as "same as frame k". */
+function encoder<T>(w: number, h: number, pack: (crop: Uint32Array) => T, equal: (a: T, b: T) => boolean) {
+  const list: FrameOut[] = [], packed: T[] = [];
+  /** The frames in `packed`, with a sum of their pixels: only one with the same sum can be the same. */
+  const seen: { sum: number; frame: number; x: number; y: number; w: number; h: number }[] = [];
+  const add = (out: Uint32Array) => {
+    let x0 = w, y0 = h, x1 = -1, y1 = -1, sum = 0;
+    for (let y = 0; y < h; y++) {
+      const row = y * w;
+      let first = -1, last = -1;
+      for (let x = 0; x < w; x++) {
+        const c = out[row + x];
+        if (!(c >>> 24)) continue;
+        if (first < 0) first = x;
+        last = x;
+        sum = Math.imul(sum ^ c, 0x01000193);
+      }
+      if (last < 0) continue;
+      if (first < x0) x0 = first;
+      if (last > x1) x1 = last;
+      if (y < y0) y0 = y;
+      y1 = y;
+    }
+    if (x1 < 0) x0 = y0 = x1 = y1 = 0;
+    const cw = x1 - x0 + 1, ch = y1 - y0 + 1;
+    const crop = new Uint32Array(cw * ch);
+    for (let y = 0; y < ch; y++) crop.set(out.subarray((y0 + y) * w + x0, (y0 + y) * w + x0 + cw), y * cw);
+    const data = pack(crop);
+    for (let k = 0; k < seen.length; k++) {
+      const s = seen[k];
+      if (s.sum !== sum || s.x !== x0 || s.y !== y0 || s.w !== cw || s.h !== ch || !equal(packed[k], data)) continue;
+      list.push({ same: s.frame });
+      return;
+    }
+    seen.push({ sum, frame: list.length, x: x0, y: y0, w: cw, h: ch });
+    packed.push(data);
+    list.push({ rle: packed.length - 1, x: x0, y: y0, w: cw, h: ch });
+  };
+  return { list, packed, add };
+}
+
+function resultOf<T>(
+  doc: Doc, labelsVersion: number, cels: CelInfo, opts: { fxLayers?: boolean },
+  pack: (crop: Uint32Array) => T, equal: (a: T, b: T) => boolean,
+): { header: ResultHeader; frames: T[] } {
   const img = doc.image!;
   const { w, h } = img;
   const n = frameCount(doc.settings);
   const by = indexLayers(doc.layers);
   // What lit snow reads its light from: the whole picture, as in the app.
   const scene = lightScene(doc);
-  const blobs: Uint8Array[] = [];
+  const frames: T[] = [];
   const layers: ResultHeader["layers"] = [];
   // Art animated by hand keeps the file's frames: each layer is written once per frame of it, as it is when that frame starts.
   const starts = frameStarts(doc.art, n);
-  const pick = <T,>(list: T[]) => starts.map((k) => list[k]);
   const data = allData(doc);
   const uids = uidsOf(doc.layers);
-  /** Frames cropped to what's drawn, a repeat as "same as frame k". */
-  const encode = (list: Uint32Array[]): FrameOut[] => list.map((out, f) => {
-    const same = list.findIndex((k, i) => i < f && k.every((v, j) => v === out[j]));
-    if (same >= 0) return { same };
-    let x0 = w, y0 = h, x1 = -1, y1 = -1;
-    for (let y = 0; y < h; y++) {
-      for (let x = 0; x < w; x++) {
-        if (out[y * w + x] >>> 24) {
-          if (x < x0) x0 = x;
-          if (x > x1) x1 = x;
-          if (y < y0) y0 = y;
-          if (y > y1) y1 = y;
-        }
-      }
-    }
-    if (x1 < 0) {
-      x0 = y0 = 0;
-      x1 = y1 = 0;
-    }
-    const cw = x1 - x0 + 1, ch = y1 - y0 + 1;
-    const crop = new Uint32Array(cw * ch);
-    for (let y = 0; y < ch; y++) crop.set(out.subarray((y0 + y) * w + x0, (y0 + y) * w + x0 + cw), y * cw);
-    blobs.push(rlePixels(crop));
-    return { rle: blobs.length - 1, x: x0, y: y0, w: cw, h: ch };
-  });
+  /** An encoder's frames, its pictures counted on from the ones there are. */
+  const counted = (e: { list: FrameOut[]; packed: T[] }): FrameOut[] => {
+    const from = frames.length;
+    for (const p of e.packed) frames.push(p);
+    return e.list.map((o) => ("rle" in o ? { ...o, rle: o.rle + from } : o));
+  };
   for (const info of doc.layers) {
     // A group animated as one carries the motion of the layers in it.
     if ((isGroup(info) && !info.merged) || mergedParent(by, info)) continue;
@@ -591,13 +632,21 @@ export function docToResult(doc: Doc, labelsVersion: number, cels: CelInfo, opts
     if (!d || !(hasMotion(d) || inside?.some(moves))) continue;
     const version = info.id === doc.activeLayer ? labelsVersion : d.version;
     const hand = doc.art?.cels[info.id];
-    const { art, fx } = exportFrames(d, version, doc.settings, !!opts.fxLayers && (info.blend ?? "normal") === "normal", scene, hand, inside);
+    const art = encoder(w, h, pack, equal), fx = encoder(w, h, pack, equal);
+    let next = 0;
+    const lifted = exportFrames(d, version, doc.settings, !!opts.fxLayers && (info.blend ?? "normal") === "normal", scene, hand, inside, (f, a, o) => {
+      for (; starts[next] === f; next++) {
+        if (!hand) art.add(a);
+        if (o) fx.add(o);
+      }
+    }).fx;
     if (hand) {
       // The drawing stays as it is in the file: only its effects go in, one per frame of it.
-      if (fx) layers.push({ uid: uids.get(info.id)!, frames: [], fx: encode(pick(fx)), keep: true });
+      if (lifted) layers.push({ uid: uids.get(info.id)!, frames: [], fx: counted(fx), keep: true });
       continue;
     }
-    layers.push({ uid: uids.get(info.id)!, frames: encode(pick(art)), ...(fx ? { fx: encode(pick(fx)) } : {}) });
+    const plain = counted(art);
+    layers.push({ uid: uids.get(info.id)!, frames: plain, ...(lifted ? { fx: counted(fx) } : {}) });
   }
   const header: ResultHeader = {
     t: "result",
@@ -609,7 +658,7 @@ export function docToResult(doc: Doc, labelsVersion: number, cels: CelInfo, opts
     layers,
     ...(doc.art ? { art: { frames: drawnFrames(doc.art) } } : {}),
   };
-  return { header, blobs };
+  return { header, frames };
 }
 
 /**

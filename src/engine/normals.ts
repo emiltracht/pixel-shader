@@ -217,17 +217,21 @@ function gaussian(src: Float32Array, w: number, h: number, sigma: number) {
   for (let y = 0; y < h; y++) {
     const row = y * w;
     for (let x = 0; x < w; x++) {
+      const at = row + x, k0 = Math.max(-r, -x), k1 = Math.min(r, w - 1 - x);
       let v = 0;
-      for (let k = Math.max(-r, -x), end = Math.min(r, w - 1 - x); k <= end; k++) v += src[row + x + k] * kernel[k + r];
-      across[row + x] = v;
+      for (let k = k0; k <= k1; k++) v += src[at + k] * kernel[k + r];
+      across[at] = v;
     }
   }
   const out = new Float32Array(w * h);
   for (let y = 0; y < h; y++) {
     const k0 = Math.max(-r, -y), k1 = Math.min(r, h - 1 - y);
     for (let x = 0; x < w; x++) {
-      let v = 0;
-      for (let k = k0 + r, end = k1 + r, q = (y + k0) * w + x; k <= end; k++, q += w) v += across[q] * kernel[k];
+      let v = 0, q = (y + k0) * w + x;
+      for (let k = k0; k <= k1; k++) {
+        v += across[q] * kernel[k + r];
+        q += w;
+      }
       out[y * w + x] = v;
     }
   }

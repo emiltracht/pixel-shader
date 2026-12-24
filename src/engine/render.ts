@@ -1020,6 +1020,10 @@ function splat(img: PixelImage, z: Zone, c: CompiledZone, ph: number, out: Uint3
     }
   }
 
+  // Pieces that move whole: how far, worked out once per piece.
+  const wholeX = wa ? null : Int32Array.from(m.ox, (v) => snap(v));
+  const wholeY = wa ? null : Int32Array.from(m.oy, (v) => snap(v));
+
   for (let i = 0; i < px.length; i++) {
     const k = piece[i];
     let dx: number;
@@ -1040,8 +1044,8 @@ function splat(img: PixelImage, z: Zone, c: CompiledZone, ph: number, out: Uint3
         dy = stepped(m.oy[k], wa[i], steps);
       }
     } else {
-      dx = snap(m.ox[k]);
-      dy = snap(m.oy[k]);
+      dx = wholeX![k];
+      dy = wholeY![k];
     }
     const nx = xs[i] + dx;
     const ny = ys[i] + dy;

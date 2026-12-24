@@ -54,6 +54,12 @@ local function __f32(v)
   return (sunpack("<f", spack("<f", v)))
 end
 local function __round(v)
+  if v < 1e15 and v > -1e15 then
+    -- (Without a call into C, which takes longer than all of this.)
+    local f = v // 1
+    if v - f >= 0.5 then f = f + 1 end
+    return f | 0
+  end
   local f = __floor(v)
   if v - f >= 0.5 then return f + 1 end
   return f
@@ -105,9 +111,12 @@ local function __hypot(a, b, c)
 end
 local function __random() return math.random() end
 local function __mod(a, b)
+  if a >= 0 and b > 0 then return a % b end
   if b == 0 or a == __inf or a == -__inf then return __nan end
   return __fmod(a, b)
 end
+local function __max2(a, b) if b > a or b ~= b then return b end return a end
+local function __min2(a, b) if b < a or b ~= b then return b end return a end
 local function __max(a, ...)
   for i = 1, select("#", ...) do
     local v = (select(i, ...))
@@ -496,7 +505,9 @@ local function __subarray(t, a, b)
   a, b = range(n, a, b)
   if a == 0 and b == n then return t end
   local mt = getmetatable(t)
-  return setmetatable({ length = b > a and b - a or 0 }, {
+  local base = rawget(t, "base")
+  -- (`base` and `from`: where the numbers are, for copying many at once.)
+  return setmetatable({ length = b > a and b - a or 0, base = base or t, from = (base and rawget(t, "from") or 0) + a }, {
     typed = true, name = mt.name, size = mt.size, view = mt.view or mt,
     __index = function(_, i) return type(i) == "number" and i >= 0 and i < b - a and t[i + a] or nil end,
     __newindex = function(_, i, v) if i >= 0 and i < b - a then t[i + a] = v end end,
@@ -507,7 +518,10 @@ local function __set(t, v, at)
   local mt, from = getmetatable(t), getmetatable(v)
   if v.length == 0 then return end
   if v.length + at > t.length then error({ message = "offset is out of bounds" }, 0) end
-  if from == mt or (from.view or from) == (mt.view or mt) then move(v, 0, v.length - 1, at, t)
+  if from == mt or (from.view or from) == (mt.view or mt) then
+    local base, first, n = rawget(v, "base"), 0, v.length
+    if base then v, first = base, rawget(v, "from") end
+    move(v, first, first + n - 1, at, t)
   else
     local store = STORE[mt.name]
     for i = 0, v.length - 1 do t[at + i] = store(v[i]) end
@@ -558,7 +572,16 @@ end
 local function __sort(t, cmp)
   local n = t.length
   if not cmp then
-    if getmetatable(t).typed then cmp = function(a, b) return a - b end
+    if getmetatable(t).typed then
+      -- Numbers alone: Lua's own sort, unless one isn't a number at all.
+      local list, plain = move(t, 0, n - 1, 1, {}), true
+      for i = 1, n do if list[i] ~= list[i] then plain = false break end end
+      if plain then
+        table.sort(list)
+        move(list, 1, n, 0, t)
+        return t
+      end
+      cmp = function(a, b) return a - b end
     else cmp = function(a, b) a, b = __str(a), __str(b) return a < b and -1 or a > b and 1 or 0 end end
   end
   -- Short runs by insertion, then merged.

@@ -229,14 +229,19 @@ function lightMap(data: Uint32Array, w: number, h: number): LightMap {
   const blur = (src: Float32Array, r: number) => {
     const rows = new Float32Array(n), out = new Float32Array(n);
     for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-      let s = 0, k = 0;
-      for (let d = -r; d <= r; d++) if (x + d >= 0 && x + d < w) { s += src[y * w + x + d]; k++; }
-      rows[y * w + x] = s / k;
+      const p = y * w + x, d0 = Math.max(-r, -x), d1 = Math.min(r, w - 1 - x);
+      let s = 0;
+      for (let d = d0; d <= d1; d++) s += src[p + d];
+      rows[p] = s / (d1 - d0 + 1);
     }
-    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-      let s = 0, k = 0;
-      for (let d = -r; d <= r; d++) if (y + d >= 0 && y + d < h) { s += rows[(y + d) * w + x]; k++; }
-      out[y * w + x] = s / k;
+    for (let y = 0; y < h; y++) {
+      const d0 = Math.max(-r, -y), d1 = Math.min(r, h - 1 - y), k = d1 - d0 + 1;
+      for (let x = 0; x < w; x++) {
+        const p = y * w + x;
+        let s = 0;
+        for (let d = d0; d <= d1; d++) s += rows[p + d * w];
+        out[p] = s / k;
+      }
     }
     return out;
   };
@@ -322,13 +327,19 @@ function lightMap(data: Uint32Array, w: number, h: number): LightMap {
   for (let p = 0; p < n; p++) lit[p] = A(data[p]) ? luma(data[p]) : 0;
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
     let m = 0;
-    for (let xx = Math.max(0, x - 2); xx <= Math.min(w - 1, x + 2); xx++) m = Math.max(m, lit[y * w + xx]);
+    for (let xx = Math.max(0, x - 2); xx <= Math.min(w - 1, x + 2); xx++) {
+      const v = lit[y * w + xx];
+      if (v > m) m = v;
+    }
     across[y * w + x] = m;
   }
   const peak = new Float32Array(n);
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
     let m = 0;
-    for (let yy = Math.max(0, y - 2); yy <= Math.min(h - 1, y + 2); yy++) m = Math.max(m, across[yy * w + x]);
+    for (let yy = Math.max(0, y - 2); yy <= Math.min(h - 1, y + 2); yy++) {
+      const v = across[yy * w + x];
+      if (v > m) m = v;
+    }
     peak[y * w + x] = Math.min(m, lum[y * w + x] + 20);
   }
   // Held over cells of 4×4 (averaged; the peak the highest), so a falling

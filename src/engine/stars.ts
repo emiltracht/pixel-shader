@@ -164,21 +164,21 @@ export function detect(img: PixelImage, mask: Int32Array, inZone: Uint8Array, se
   const { w, h, data } = img;
   const thr = 12 + (1 - sensitivity) * 70;
   const starry = new Uint8Array(w * h);
-  const win = new Float32Array(25);
   for (let m = 0; m < mask.length; m++) {
     const p = mask[m];
     if (!A(data[p])) continue;
     const x = p % w, y = (p - x) / w;
     const l = luma(data[p]);
-    // Median brightness of the 5×5 around it: the local sky.
-    let n = 0;
+    // Whether it's brighter by `thr` than the median of the 5×5 around it, the
+    // local sky: than more than half of them. (Counted: no need to sort.)
+    let n = 0, below = 0;
     for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) {
       const X = x + dx, Y = y + dy;
       if (X < 0 || Y < 0 || X >= w || Y >= h || !A(data[Y * w + X])) continue;
-      win[n++] = luma(data[Y * w + X]);
+      n++;
+      if (l >= Math.fround(luma(data[Y * w + X])) + thr) below++;
     }
-    const s = win.subarray(0, n).sort();
-    if (l >= s[n >> 1] + thr) starry[p] = 1;
+    if (below > n >> 1) starry[p] = 1;
   }
   const found: { pixels: number[]; bg: number }[] = [];
   const seen = new Uint8Array(w * h);

@@ -945,17 +945,23 @@ export function exportFrames(
   cels?: PixelImage[],
   /** A group animated as one: its layers (insideOf), animated under its own zones. */
   inside?: StackLayer[],
+  /**
+   * Takes each frame as it's drawn, so a long loop is never in memory all at
+   * once: both pictures are good for the length of the call. `art` and `fx`
+   * then come back empty (`fx` still null when nothing was lifted).
+   */
+  each?: (f: number, art: Uint32Array, fx: Uint32Array | null) => void,
 ): { art: Uint32Array[]; fx: Uint32Array[] | null } {
   setLightScene(scene);
   socketsFor(frameScene(settings));
   try {
-    return layerFrames(d, version, settings, lift, cels, inside);
+    return layerFrames(d, version, settings, lift, cels, inside, each);
   } finally {
     setLightScene(null);
   }
 }
 
-function layerFrames(d: LayerLike, version: number, settings: Doc["settings"], lift: boolean, cels?: PixelImage[], inside?: StackLayer[]) {
+function layerFrames(d: LayerLike, version: number, settings: Doc["settings"], lift: boolean, cels?: PixelImage[], inside?: StackLayer[], each?: (f: number, art: Uint32Array, fx: Uint32Array | null) => void) {
   const { w, h } = d.image;
   const n = frameCount(settings);
   const group = inside && { image: d.image, inside: frameLayers(inside, { sync: true }) };
@@ -966,28 +972,32 @@ function layerFrames(d: LayerLike, version: number, settings: Doc["settings"], l
   const art: Uint32Array[] = [];
   const fx: Uint32Array[] = [];
   let lifted = false;
+  // Frames that are handed on are all drawn into the same memory.
+  const blank = () => new Uint32Array(w * h);
+  const shared = each ? { full: blank(), plain: fxZones.length && !cels ? blank() : null, over: fxZones.length ? blank() : null } : null;
+  const keep = (f: number, a: Uint32Array, o: Uint32Array | null) => {
+    if (each) return each(f, a, o);
+    art.push(a);
+    if (o) fx.push(o);
+  };
   for (let f = 0; f < n; f++) {
     const still = cels ? cels[f % cels.length] : d.image;
     const compiled = compiledFor(still === d.image ? d : { ...d, image: still }, version, true);
     const image = group ? insideAt(group, frameScene(settings), f / n, null) : still;
-    const full = new Uint32Array(w * h);
+    const full = shared ? shared.full : blank();
     renderFrame(image, d.zones, compiled, f / n, full, settings.loopSeconds);
     clipTo(settings.clip, image, full);
-    if (cels && !fxZones.length) {
-      art.push(image.data);
-      continue;
-    }
     if (!fxZones.length) {
-      art.push(full);
+      keep(f, cels ? image.data : full, null);
       continue;
     }
     // The drawing is the art as it is (no copy); motion zones never play on it.
-    const plain = cels ? image.data : new Uint32Array(w * h);
+    const plain = cels ? image.data : shared?.plain ?? blank();
     if (!cels) {
       renderFrame(image, moving, compiled, f / n, plain, settings.loopSeconds);
       clipTo(settings.clip, image, plain);
     }
-    const over = new Uint32Array(w * h);
+    const over = shared?.over?.fill(0) ?? blank();
     for (let i = 0; i < full.length; i++) {
       if (full[i] === plain[i]) continue;
       // On a drawing, an effect is what drawn over it gives the full render (see keepDrawing).
@@ -998,8 +1008,7 @@ function layerFrames(d: LayerLike, version: number, settings: Doc["settings"], l
         lifted = true;
       } else plain[i] = full[i];
     }
-    art.push(plain);
-    fx.push(over);
+    keep(f, plain, over);
   }
   return { art, fx: lifted ? fx : null };
 }

@@ -47,7 +47,7 @@ return function(engine, text)
         local r = api.result(s)
         answer.header = rt.stringify(r.header)
         local parts = {}
-        for i, b in ipairs(rt.list(r.blobs)) do parts[i] = hex(rt.bytesOf(b)) end
+        for i, b in ipairs(rt.list(r.frames)) do parts[i] = hex(rt.bytesOf(b)) end
         answer.parts = rt.array(parts)
       end
     end, function(e)

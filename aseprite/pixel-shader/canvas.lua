@@ -159,22 +159,45 @@ return function(M)
       end
     end
     -- The same as a dashed line, light on dark: for the selected zone.
-    local function drawDashes(P, runs)
-      local dark, light = Color { r = 0, g = 0, b = 0 }, Color { r = 255, g = 255, b = 255 }
+    local function dashes(fill, runs)
+      local dark, light = 0xff000000, 0xffffffff
       for i = 1, #runs, 4 do
         local x, y = math.floor(dx + runs[i] * z), math.floor(dy + runs[i + 1] * z)
         local n = math.max(1, math.floor(runs[i + 2] * z)) + 1
         local down = runs[i + 3] == 1
         if x < vx + vw and y < vy + vh and x + (down and 1 or n) > vx and y + (down and n or 1) > vy then
-          P.fill(x, y, down and 1 or n, down and n or 1, dark)
+          fill(x, y, down and 1 or n, down and n or 1, dark)
           for a = -((x + y) % 8), n - 1, 8 do
             local from, to = math.max(0, a), math.min(n, a + 4)
             if to > from then
-              if down then P.fill(x, y + from, 1, to - from, light) else P.fill(x + from, y, to - from, 1, light) end
+              if down then fill(x, y + from, 1, to - from, light) else fill(x + from, y, to - from, 1, light) end
             end
           end
         end
       end
+    end
+    -- An outline has thousands of dashes and is painted with every frame, so
+    -- one that stays where it is becomes a picture.
+    local dashed = {}
+    local function drawDashes(P, runs)
+      if vw < 1 or vh < 1 then return end
+      local at = table.concat({ dx, dy, z, vx, vy, vw, vh }, " ")
+      if dashed.runs ~= runs or dashed.at ~= at then
+        dashed = { runs = runs, at = at }
+        local black, white = Color { r = 0, g = 0, b = 0 }, Color { r = 255, g = 255, b = 255 }
+        dashes(function(x, y, w, h, c) P.fill(x, y, w, h, c == 0xffffffff and white or black) end, runs)
+        return
+      end
+      if not dashed.img then
+        local img = Image(vw, vh, ColorMode.RGB)
+        dashes(function(x, y, w, h, c)
+          for v = math.max(0, y - vy), math.min(vh, y - vy + h) - 1 do
+            for u = math.max(0, x - vx), math.min(vw, x - vx + w) - 1 do img:drawPixel(u, v, c) end
+          end
+        end, runs)
+        dashed.img = img
+      end
+      P.gc:drawImage(dashed.img, Rectangle(0, 0, vw, vh), Rectangle(vx, vy, vw, vh))
     end
     -- A dotted line between two places on the screen.
     local function dots(P, x0, y0, x1, y1, step, c)
