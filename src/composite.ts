@@ -70,7 +70,8 @@ export function drawFrame(layers: FrameLayer[], scene: FrameScene, ph: number, o
 
 /** `under`: what's below the bottom layer (a group's layers have what's below the group). */
 function stackLayers(layers: FrameLayer[], scene: FrameScene, ph: number, out: Uint32Array, original: boolean, under: Uint32Array | null = null) {
-  out.fill(0);
+  // (The first layer covers all of it.)
+  if (!layers.length) out.fill(0);
   if (scratch.length !== out.length) scratch = new Uint32Array(out.length);
   let first = true;
   for (const l of layers) {

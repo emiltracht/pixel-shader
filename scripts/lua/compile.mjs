@@ -300,7 +300,7 @@ export function compileLua(entry, { format = "file" } = {}) {
   });
   const exportedFns = new Set(exported.map(fnOfSym).filter(Boolean));
   const isAssigned = (sym) => (writes.get(sym) ?? []).some((w) => w.assign);
-  let subst = new Map(); // parameters of a function being expanded in place → its arguments
+  let subst = new Map(); // parameters of a function being expanded in place → its arguments, or { code, kind } for one kept in a variable
 
   const literal = (n) => {
     n = skipParens(n);
@@ -322,8 +322,8 @@ export function compileLua(entry, { format = "file" } = {}) {
     const v = literal(n);
     if (v !== undefined) return kindOfNumber(v);
     if (ts.isIdentifier(n)) {
-      const s = symbolOf(n);
-      if (subst.has(s)) return kindOf(subst.get(s));
+      const s = symbolOf(n), as = subst.get(s);
+      if (as) return as.code ? as.kind : kindOf(as);
       return varKinds.get(s);
     }
     if (ts.isConditionalExpression(n)) return join2(kindOf(n.whenTrue), kindOf(n.whenFalse));
@@ -522,7 +522,7 @@ export function compileLua(entry, { format = "file" } = {}) {
     const s = symbolOf(id);
     if (id.text === "undefined") return "nil";
     if (!s) return mangle(id.text);
-    if (subst.has(s)) return expr(subst.get(s));
+    if (subst.has(s)) return subst.get(s).code ?? expr(subst.get(s));
     const top = topOf(s);
     if (top) {
       const v = literal(id);
@@ -589,9 +589,16 @@ export function compileLua(entry, { format = "file" } = {}) {
       }
     }
     if (ts.isPrefixUnaryExpression(n) && n.operator === K.TildeToken) return { code: `(~${bits(n.operand).code})`, kind: "int" };
+    if (isImul(n)) return imul(n);
     const k = kindOf(n);
     const code = expr(n);
     return WHOLE.has(k) ? { code, kind: k } : { code: `__i(${code})`, kind: "i32" };
+  }
+  const isImul = (n) => ts.isCallExpression(n) && n.expression.getText() === "Math.imul";
+  /** The low 32 bits of a product are right whatever is above them. */
+  function imul(n) {
+    const [a, b] = exprs([...n.arguments], [(x) => bits(x).code, (x) => bits(x).code]);
+    return { code: `(${a} * ${b})`, kind: "int" };
   }
   /** What `a op b` holds before it's brought back into 32 bits. */
   function rawKind(n) {
@@ -604,6 +611,7 @@ export function compileLua(entry, { format = "file" } = {}) {
   function needsWrap(n) {
     n = skipParens(n);
     if (ts.isPrefixUnaryExpression(n) && n.operator === K.TildeToken) return needsWrap(n.operand);
+    if (isImul(n)) return true;
     if (!ts.isBinaryExpression(n)) return !SIGNED.has(kindOf(n)) && WHOLE.has(kindOf(n));
     const op = n.operatorToken.kind;
     if (op === K.LessThanLessThanToken) return true;
@@ -1007,26 +1015,35 @@ export function compileLua(entry, { format = "file" } = {}) {
     out.push(...a.lines);
     return `${prefix(fn)}(${a.value})`;
   }
-  /** A small function's body in place of the call, when every argument used twice is simple. */
+  /**
+   * A small function's body in place of the call. An argument read more than
+   * once is worked out first and kept in a variable, which also says what kind
+   * of number it is here (the function's own parameter is of every caller's).
+   */
   function expand({ fn, body, params, uses }, args) {
+    const given = params.map((_, i) => args[i] ?? fn.parameters[i].initializer);
+    if (given.some((a) => !a) || args.length > params.length) return null;
+    const plain = given.map((a) => {
+      const n = skipParens(a);
+      return ts.isIdentifier(n) && subst.has(symbolOf(n)) ? subst.get(symbolOf(n)) : a;
+    });
+    const twice = plain.map((v, i) => uses.get(params[i]) > 1 && !v.code && !(literal(v) !== undefined || ts.isIdentifier(skipParens(v))));
+    // An argument that itself needs the outer names can't be read under the new ones: it's worked out before them.
+    const outer = plain.map((v) => !v.code && subst.size > 0 && mentions(v, subst));
+    const keep = twice.map((t, i) => t || outer[i]);
+    // Those before one that's kept in a variable are read before it.
+    const last = keep.lastIndexOf(true);
     const next = new Map(subst);
-    for (let i = 0; i < params.length; i++) {
-      const a = args[i] ?? fn.parameters[i].initializer;
-      if (!a) return null;
-      const plain = skipParens(a);
-      const v = subst.size && ts.isIdentifier(plain) && subst.has(symbolOf(plain)) ? subst.get(symbolOf(plain)) : a;
-      if (uses.get(params[i]) > 1 && !(literal(v) !== undefined || ts.isIdentifier(skipParens(v)))) return null;
-      // An argument with calls of its own stays a call unless it's used exactly once.
-      next.set(params[i], v);
-    }
-    // An argument that itself needs the outer names can't be read under the new ones.
-    if (subst.size && [...next.entries()].some(([p, v]) => !subst.has(p) && mentions(v, subst))) return null;
-    const saved = subst;
     const got = capture(() => {
+      plain.forEach((v, i) => {
+        const early = keep[i] || (i < last && !v.code && !stable(v));
+        next.set(params[i], early ? { code: temp(expr(v)), kind: kindOf(v) } : v);
+      });
+      const saved = subst;
       subst = next;
       try { return expr(body); } finally { subst = saved; }
     });
-    if (got.lines.length) return null;
+    out.push(...got.lines);
     return got.value;
   }
   const mentions = (node, map) => {
@@ -1040,12 +1057,10 @@ export function compileLua(entry, { format = "file" } = {}) {
       if (args.length === 1) return expr(args[0]);
       const v = exprs([...args]);
       if (v.length === 2 && v.every(isSimple)) return `(${v[0]} ${m === "max" ? ">" : "<"} ${v[1]} and ${v[0]} or ${v[1]})`;
-      return `__${m}(${v.join(", ")})`;
+      // Two at a time, left to right: a call with a fixed number of values is several times faster.
+      return v.reduce((a, b) => `__${m}2(${a}, ${b})`);
     }
-    if (m === "imul") {
-      const [a, b] = exprs([...args], [(x) => bits(x).code, (x) => bits(x).code]);
-      return toSigned({ code: `(${a} * ${b})`, kind: "int" });
-    }
+    if (m === "imul") return toSigned(imul(n));
     if (m === "abs") {
       const v = expr(args[0]);
       return isSimple(v) ? `(${v} < 0 and -${v} or ${v})` : `__abs(${v})`;

@@ -480,11 +480,12 @@ end
 -- ---- writing -------------------------------------------------------------------
 
 -- RGBA image to the sprite's indexed palette (exact colours; anything new,
--- like a particle colour, takes the nearest entry).
-local function toIndexed(img, sprite)
+-- like a particle colour, takes the nearest entry). `indexer(sprite)` answers
+-- the function that does it, which remembers the colours it has met.
+local function indexer(sprite)
   local pal = sprite.palettes[1]
   local transparent = sprite.transparentColor
-  local exact, cache = {}, {}
+  local exact = {}
   for i = 0, #pal - 1 do
     local c = pal:getColor(i)
     local key = c.red | (c.green << 8) | (c.blue << 16)
@@ -502,24 +503,19 @@ local function toIndexed(img, sprite)
     end
     return best
   end
-  local src, out, unpack, char = img.bytes, {}, string.unpack, string.char
-  for pos = 1, #src, 4 do
-    local px = unpack("<I4", src, pos)
-    if (px >> 24) < 128 then
-      out[#out + 1] = char(transparent)
-    else
-      local key = px & 0xffffff
-      local idx = exact[key] or cache[key]
-      if not idx then
-        idx = nearest(key)
-        cache[key] = idx
-      end
-      out[#out + 1] = char(idx)
-    end
+  -- Four bytes of a pixel to the one it becomes, worked out when first met.
+  local becomes = setmetatable({}, { __index = function(t, four)
+    local px = string.unpack("<I4", four)
+    local key = px & 0xffffff
+    local one = string.char(px >> 24 < 128 and transparent or exact[key] or nearest(key))
+    t[four] = one
+    return one
+  end })
+  return function(img)
+    local res = Image(img.width, img.height, ColorMode.INDEXED)
+    res.bytes = img.bytes:gsub("....", becomes)
+    return res
   end
-  local res = Image(img.width, img.height, ColorMode.INDEXED)
-  res.bytes = table.concat(out)
-  return res
 end
 
 -- Frames 1..n with the loop's timing. Later frames are removed only if
@@ -650,7 +646,8 @@ end
 -- Write the app's result into the sprite (one undo step).
 -- `blobs` are the message's attachments (1-based). `keepPrevious` keeps
 -- the last export's animated layers, hidden, instead of replacing them.
-function S.apply(sprite, tree, head, blobs, keepPrevious)
+-- `plain`: the frames are pixels as they are, not run-length encoded.
+function S.apply(sprite, tree, head, blobs, keepPrevious, plain)
   local n = math.tointeger(head.frames)
   assert(n and n >= 1 and n <= 2000, "bad frame count")
   local duration = tonumber(head.duration) or 83
@@ -661,7 +658,7 @@ function S.apply(sprite, tree, head, blobs, keepPrevious)
   local art = head.art ~= nil and head.art.frames ~= nil and head.art or nil
   local period = art and math.tointeger(art.frames) or 1
   assert(period >= 1 and n % period == 0, "bad frame count for the art")
-  local indexed = sprite.colorMode == ColorMode.INDEXED
+  local toIndexed = sprite.colorMode == ColorMode.INDEXED and indexer(sprite)
   local count = 0
 
   app.transaction("Pixel Shader", function()
@@ -753,8 +750,9 @@ function S.apply(sprite, tree, head, blobs, keepPrevious)
           left = left - w * h
           assert(left >= 0, "the animation is too big")
           local img = Image(w, h, ColorMode.RGB)
-          img.bytes = S.unrle(data, w * h)
-          if indexed then img = toIndexed(img, sprite) end
+          if plain then assert(#data == w * h * 4, "frame data doesn't match its size") else data = S.unrle(data, w * h) end
+          img.bytes = data
+          if toIndexed then img = toIndexed(img) end
           cel = { img = img, pos = Point(math.tointeger(fr.x) or 0, math.tointeger(fr.y) or 0) }
         end
         made[f] = cel

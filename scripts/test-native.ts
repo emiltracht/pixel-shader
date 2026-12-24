@@ -208,8 +208,8 @@ function here(job: Job): Answer {
   });
   const frames = job.frames.map((f) => hex(bytes(native.frame(s, f, false))));
   if (!job.result) return { name: job.name, said, frames, ms: 0 };
-  const { header, blobs } = native.result(s);
-  return { name: job.name, said, frames, header: JSON.stringify(header), parts: blobs.map(hex), ms: 0 };
+  const { header, frames: written } = native.result(s);
+  return { name: job.name, said, frames, header: JSON.stringify(header), parts: written.map((b) => hex(new Uint8Array(b))), ms: 0 };
 }
 
 /** The same whatever order an object's names come in, or a project's layers (each has its uid). */

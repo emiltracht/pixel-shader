@@ -1,4 +1,4 @@
-import { docToProject, docToResult, spriteToDoc, type SpriteHeader } from "../bridge/convert";
+import { docToPixels, docToProject, spriteToDoc, type SpriteHeader } from "../bridge/convert";
 import { EFFECTS, defaultParams, getBehaviour, isWholeLayer, param, paramVisible, type ParamDef } from "../engine/behaviours";
 import { BLEND_MODES, isBlendMode } from "../engine/blend";
 import { isKeyed, keyable, zoneAt } from "../engine/keys";
@@ -423,17 +423,24 @@ export function found(s: Session): string {
   return n ? `${n} ${what}${n === 1 ? "" : "s"} found` : `No ${what}s found here`;
 }
 
-/** Frame `f` of the loop as canvas pixels; `solo` plays only the selected zone, `original` none. */
+/** What frames are drawn into, one after another. */
+let canvas = new Uint32Array(0);
+
+/**
+ * Frame `f` of the loop as canvas pixels; `solo` plays only the selected zone, `original` none.
+ * They're good until the next frame is drawn: into the same memory, as making
+ * a new picture's worth each time takes longer than drawing many a mode.
+ */
 export function frame(s: Session, f: number, solo: boolean, original = false): Uint32Array {
   // (All read before anything is drawn: another zone can be selected while a frame is half done.)
   const { version, zone } = s, doc = seen(s);
   const { w, h } = doc.image!;
-  const out = new Uint32Array(w * h);
-  renderComposite(doc, version, f / frameCount(doc.settings), out, { sync: true, original, solo: solo ? zone : null });
-  return out;
+  if (canvas.length !== w * h) canvas = new Uint32Array(w * h);
+  renderComposite(doc, version, f / frameCount(doc.settings), canvas, { sync: true, original, solo: solo ? zone : null });
+  return canvas;
 }
 
 export const moving = (s: Session) => layers(s).some((l) => l.moving);
 
-/** Everything to write into the sprite, as the web app sends it. */
-export const result = (s: Session) => docToResult(s.doc, s.version, s.cels, { fxLayers: true });
+/** Everything to write into the sprite: what the web app sends, with the frames as plain pixels. */
+export const result = (s: Session) => docToPixels(s.doc, s.version, s.cels);

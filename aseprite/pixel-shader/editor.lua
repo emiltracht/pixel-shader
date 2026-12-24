@@ -13,6 +13,7 @@ return function(M)
   local CACHE = 96 * 1024 * 1024
   -- How long work may hold the window up at a time, in seconds.
   local SLICE = 0.012
+  local clock = os.clock
 
   local function load()
     engine = engine or dofile(app.fs.joinPath(M.path, "engine.lua"))
@@ -20,7 +21,6 @@ return function(M)
   end
 
   -- A window with one canvas to pick something from; it waits for an answer.
-  -- `draw(P, mouse, pick)` paints it, `pick(value)` answers.
   -- `draw(P, mouse, pick)` paints it, `pick(value)` answers.
   local function choose(title, parent, w, h, draw)
     local dlg, answer
@@ -63,7 +63,6 @@ return function(M)
     end
     local at, scroll, list = math.min(lastGroup, #groups), { at = 0 }, { at = 0 }
     return choose("Pick an animation", parent, 372, 236, function(P, _, pick)
-      local rows = {}
       local rows = {}
       for i, g in ipairs(groups) do
         rows[i] = {
@@ -209,6 +208,7 @@ return function(M)
     local waiting = {} -- changes for when the frame being drawn is done
     local rev = 0 -- how often anything changed
     local work, play
+    local news, newsAt = false, 0 -- frames drawn that the window doesn't show yet, and when it last did
     local note, noteUntil
     -- What the window shows, read again after each change.
     local view
@@ -325,7 +325,7 @@ return function(M)
       app.sprite = sprite
       local tree = SP.sourceTree(sprite)
       SP.assignIds(tree, U.loose)
-      local ok, layers, count = pcall(SP.apply, sprite, tree, json.decode(header), blobs, w.keep)
+      local ok, layers, count = pcall(SP.apply, sprite, tree, json.decode(header), blobs, w.keep, true)
       app.refresh()
       if ok then
         dirty = false
@@ -346,7 +346,7 @@ return function(M)
           run = rt.start(function()
             local r = api.result(S)
             local blobs = {}
-            for i, b in ipairs(rt.list(r.blobs)) do blobs[i] = rt.bytesOf(b) end
+            for i, b in ipairs(rt.list(r.frames)) do blobs[i] = rt.bytesOf(b) end
             return { header = rt.stringify(r.header), blobs = blobs }
           end),
           writing = true,
@@ -396,22 +396,23 @@ return function(M)
             run = rt.start(function() return rt.bytesOf(api.frame(S, f, only)) end),
             done = function(bytes)
               frames[f], kept = picture(bytes, size.w, size.h), kept + 1
-              if f == at then shown = frames[f] end
-              paint()
+              if f == at then
+                shown = frames[f]
+                paint()
+              else news = true end
             end,
           }
         end
       end
     end
 
-    local function pump(seconds)
-      -- What the wand would pick comes first: the pointer waits for it.
-      local aiming = canvas.work(seconds / 2)
+    -- Goes on with the job at hand, or the next. False when there's none.
+    local function advance(seconds)
       if not job then
         flush()
         job = begin()
       end
-      if not job then return aiming end
+      if not job then return false end
       local state, a = job.run(seconds)
       if state ~= "more" then
         local was = job
@@ -423,6 +424,21 @@ return function(M)
         else was.done(a) end
       end
       return true
+    end
+    -- One thing after another until the time is up: most frames take far
+    -- less than a slice, and the next tick is a while away.
+    local function pump(seconds)
+      local till = clock() + seconds
+      -- What the wand would pick comes first: the pointer waits for it.
+      local aiming = canvas.work(seconds / 2)
+      local more
+      repeat more = advance(math.max(0.001, till - clock())) until not more or clock() >= till
+      -- Frames drawn ahead only show as a line under the slider: now and then is enough.
+      if news and (not more or clock() - newsAt > 0.1) then
+        news, newsAt = false, clock()
+        paint()
+      end
+      return more or aiming
     end
 
     local function wake() if work and not work.isRunning then work:start() end end
@@ -1208,10 +1224,10 @@ return function(M)
       if U.ask("Pixel Shader", { "The sprite doesn't have your latest changes to the animation." }, { "Write them", "Discard them" }) ~= 1 then return end
       local keep = U.keepPrevious(sprite, false)
       if keep == nil then return end
-      while job do pump(math.huge) end
+      while job do advance(math.huge) end
       flush()
       writing = { keep = keep }
-      pump(math.huge)
+      advance(math.huge)
     end
 
     local head, blobs = read()
@@ -1254,7 +1270,7 @@ return function(M)
     dlg:check { id = "keep", text = "Keep the previous animation, hidden", selected = false, hexpand = false }
     dlg:button { id = "write", text = "Write to Sprite", focus = false, onclick = write }
     dlg:button { id = "close", text = "Close", onclick = function() session.close() end }
-    work = Timer { interval = 0.01, ontick = function() if closed or not pump(SLICE) then work:stop() end end }
+    work = Timer { interval = 0.005, ontick = function() if closed or not pump(SLICE) then work:stop() end end }
     sprite.events:on("change", onChange)
     local p = prefs.editor
     dlg:show { wait = false, bounds = p and p.w and Rectangle(p.x, p.y, p.w, p.h) or nil }

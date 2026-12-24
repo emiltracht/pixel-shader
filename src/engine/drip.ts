@@ -70,14 +70,18 @@ export function compileDrip(
   });
   // The lightest colour in and around the area (the wet ledge), unless that
   // barely stands out from the area: then the art's lightest.
-  const near = new Set<number>();
+  const near = new Set<number>(), looked = new Uint8Array(w * h);
   let bgL = 0;
   for (const p of mask) {
     bgL += luma(img.data[p]);
     const x = p % w, y = (p - x) / w;
     for (let dy = -3; dy <= 3; dy++) for (let dx = -3; dx <= 3; dx++) {
       const X = x + dx, Y = y + dy;
-      if (X >= 0 && Y >= 0 && X < w && Y < h) near.add(img.data[Y * w + X]);
+      if (X < 0 || Y < 0 || X >= w || Y >= h) continue;
+      const q = Y * w + X;
+      if (looked[q]) continue;
+      looked[q] = 1;
+      near.add(img.data[q]);
     }
   }
   bgL /= Math.max(1, mask.length);
