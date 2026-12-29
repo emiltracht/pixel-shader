@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { NODE_LABEL, type NodeType, type SocketKind } from "../engine/sockets";
-import { cn } from "../ui/primitives";
+import { cn, stepInColumns } from "../ui/primitives";
 import { RECIPES, type Recipe } from "./nodesUI";
 
 /**
@@ -106,18 +106,10 @@ export function AddMenu({ at, onPick, onClose, only }: { at: { x: number; y: num
     e.stopPropagation();
     if (e.key === "Escape") onClose();
     else if (e.key === "Enter" && cur) onPick(cur);
-    else if (cur && (e.key === "ArrowLeft" || e.key === "ArrowRight") && !q) {
+    else if (cur && (e.key === "ArrowDown" || e.key === "ArrowUp" || (!q && (e.key === "ArrowLeft" || e.key === "ArrowRight")))) {
       // Left and right walk the two columns; with text typed they move the caret.
       e.preventDefault();
-      const at = flat.indexOf(cur);
-      setActive(Math.max(0, Math.min(flat.length - 1, at + (e.key === "ArrowRight" ? 1 : -1))));
-    } else if (cur && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
-      // Up and down keep the column, running on from one group into the next.
-      e.preventDefault();
-      const rows = groups.flatMap((g) => Array.from({ length: Math.ceil(g.types.length / 2) }, (_, i) => g.types.slice(i * 2, i * 2 + 2)));
-      const r = rows.findIndex((row) => row.includes(cur));
-      const next = rows[(r + (e.key === "ArrowDown" ? 1 : rows.length - 1)) % rows.length];
-      setActive(flat.indexOf(next[Math.min(rows[r].indexOf(cur), next.length - 1)]));
+      setActive(stepInColumns(groups.map((g) => g.types.length), flat.indexOf(cur), e.key));
     }
   };
   return (
