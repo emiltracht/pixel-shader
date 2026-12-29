@@ -1,4 +1,4 @@
-PixelShaderDisplay (public/fonts/pixel-shader-display.woff2), the landing page's heading font
+PixelShaderDisplay (src/assets/fonts/pixel-shader-display.woff2), the landing page's heading font
 A modified version of Ithaca by GGBotNet, https://ggbot.net
 Modified: cut down to Latin characters, converted to WOFF2 and renamed, since
 "Ithaca" is a Reserved Font Name. Released under the same licence.

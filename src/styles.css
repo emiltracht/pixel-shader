@@ -11,7 +11,7 @@
   font-family: PixelShaderUI7;
   font-weight: 400;
   font-display: block;
-  src: url("/fonts/pixel-shader-ui-7.woff2") format("woff2");
+  src: url("./assets/fonts/pixel-shader-ui-7.woff2?no-inline") format("woff2");
 }
 /* The landing page's heading: Ithaca (GGBotNet, OFL) cut down to Latin
    (3 KB) and renamed, like the UI face. licenses/ithaca-ofl.txt. */
@@ -19,7 +19,7 @@
   font-family: PixelShaderDisplay;
   font-weight: 400;
   font-display: block;
-  src: url("/fonts/pixel-shader-display.woff2") format("woff2");
+  src: url("./assets/fonts/pixel-shader-display.woff2?no-inline") format("woff2");
 }
 
 @theme {
@@ -106,7 +106,7 @@
   }
   html,
   button:disabled {
-    cursor: var(--pc-default, image-set(url(/cursor/default.png) 1.2x) 1 1), default;
+    cursor: var(--pc-default, image-set(url(./assets/cursor/default.png?no-inline) 1.2x) 1 1), default;
   }
   a[href],
   button:not(:disabled),
@@ -115,12 +115,12 @@
   label[for],
   summary,
   select {
-    cursor: var(--pc-pointer, url(/cursor/pointer.png) 7 1), pointer;
+    cursor: var(--pc-pointer, url(./assets/cursor/pointer.png?no-inline) 7 1), pointer;
   }
   input:not([type="checkbox"], [type="radio"], [type="submit"], [type="button"], [type="file"], [type="range"], [type="color"]),
   textarea,
   [contenteditable] {
-    cursor: var(--pc-text, image-set(url(/cursor/text.png) 1.2x) 6 8), text;
+    cursor: var(--pc-text, image-set(url(./assets/cursor/text.png?no-inline) 1.2x) 6 8), text;
   }
   input,
   textarea,
@@ -487,26 +487,26 @@
    others; the crosshair and the resize arrows stay still, as they point at
    something exact. Hotspots match PixelCursor.tsx's HOT table. */
 .cursor-pointer {
-  cursor: var(--pc-pointer, url(/cursor/pointer.png) 7 1), pointer;
+  cursor: var(--pc-pointer, url(./assets/cursor/pointer.png?no-inline) 7 1), pointer;
 }
 .cursor-default {
-  cursor: var(--pc-default, image-set(url(/cursor/default.png) 1.2x) 1 1), default;
+  cursor: var(--pc-default, image-set(url(./assets/cursor/default.png?no-inline) 1.2x) 1 1), default;
 }
 .cursor-grab {
-  cursor: var(--pc-grab, url(/cursor/grab.png) 13 13), grab;
+  cursor: var(--pc-grab, url(./assets/cursor/grab.png?no-inline) 13 13), grab;
 }
 .cursor-grabbing,
 .active\:cursor-grabbing:active {
-  cursor: var(--pc-grabbing, url(/cursor/grabbing.png) 13 13), grabbing;
+  cursor: var(--pc-grabbing, url(./assets/cursor/grabbing.png?no-inline) 13 13), grabbing;
 }
 .cursor-help {
-  cursor: var(--pc-help, image-set(url(/cursor/help.png) 1.2x) 1 1), help;
+  cursor: var(--pc-help, image-set(url(./assets/cursor/help.png?no-inline) 1.2x) 1 1), help;
 }
 .cursor-crosshair {
-  cursor: image-set(url(/cursor/crosshair.png) 1.2x) 11 11, crosshair;
+  cursor: image-set(url(./assets/cursor/crosshair.png?no-inline) 1.2x) 11 11, crosshair;
 }
 .cursor-ew-resize {
-  cursor: image-set(url(/cursor/ew-resize.png) 1.2x) 13 8, ew-resize;
+  cursor: image-set(url(./assets/cursor/ew-resize.png?no-inline) 1.2x) 13 8, ew-resize;
 }
 
 /** A scrolling panel with more below: a faint glow along its foot, which the
@@ -525,24 +525,24 @@
 .react-flow .react-flow__pane.selection,
 .react-flow .react-flow__pane.selection::before,
 .react-flow .react-flow__node {
-  cursor: var(--pc-default, image-set(url(/cursor/default.png) 1.2x) 1 1), default;
+  cursor: var(--pc-default, image-set(url(./assets/cursor/default.png?no-inline) 1.2x) 1 1), default;
 }
 .react-flow .react-flow__pane.dragging::before,
 .react-flow .react-flow__node.draggable.dragging {
-  cursor: var(--pc-grabbing, url(/cursor/grabbing.png) 13 13), grabbing;
+  cursor: var(--pc-grabbing, url(./assets/cursor/grabbing.png?no-inline) 13 13), grabbing;
 }
 .react-flow .react-flow__edge.selectable,
 .react-flow .react-flow__node.selectable {
-  cursor: var(--pc-pointer, url(/cursor/pointer.png) 7 1), pointer;
+  cursor: var(--pc-pointer, url(./assets/cursor/pointer.png?no-inline) 7 1), pointer;
 }
 .react-flow .react-flow__node.draggable,
 .react-flow .react-flow__nodesselection-rect,
 .react-flow .react-flow__edgeupdater {
-  cursor: var(--pc-grab, url(/cursor/grab.png) 13 13), grab;
+  cursor: var(--pc-grab, url(./assets/cursor/grab.png?no-inline) 13 13), grab;
 }
 .react-flow .react-flow__handle,
 .react-flow .react-flow__handle.connectionindicator {
-  cursor: image-set(url(/cursor/crosshair.png) 1.2x) 11 11, crosshair;
+  cursor: image-set(url(./assets/cursor/crosshair.png?no-inline) 1.2x) 11 11, crosshair;
 }
 
 /* Nodes panel: no box laid over a box-selected group (it would take every

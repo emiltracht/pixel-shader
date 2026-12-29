@@ -19,6 +19,8 @@ const HOT: Record<Kind, [number, number]> = {
  * displays. Keep in sync with styles.css.
  */
 const SIZE: Record<Kind, number> = { default: 5 / 6, pointer: 1, text: 5 / 6, grab: 1, grabbing: 1, help: 5 / 6 };
+/** The same files as in styles.css. */
+const FILES = import.meta.glob<string>("../assets/cursor/*.png", { eager: true, query: "?no-inline", import: "default" });
 const KINDS = Object.keys(HOT) as Kind[];
 const STEP = 2; // tilt is snapped to whole steps of this many degrees, so only a few dozen sprites ever get drawn
 
@@ -41,7 +43,7 @@ export function PixelCursor() {
     Promise.all(
       KINDS.map((k) => {
         const img = new Image();
-        img.src = `/cursor/${k}.png`;
+        img.src = FILES[`../assets/cursor/${k}.png`];
         sprites[k] = img;
         return img.decode();
       }),
