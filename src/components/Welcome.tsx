@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useStore } from "../store";
-import { CloseIcon, HeartIcon, PlayIcon } from "../ui/icons";
+import { CloseIcon, GitHubIcon, HeartIcon, PlayIcon } from "../ui/icons";
 import { Button, cn } from "../ui/primitives";
 import { KOFI } from "./DonateBanner";
 import { Filmstrip, firstDemo } from "./Gallery";
@@ -126,6 +126,7 @@ function Actions({ onFile, onDemo }: Entry) {
     <>
       <div className="lp-actions">
         <SendLink />
+        <SourceLink />
       </div>
       <p className="lp-hint">Open on a computer or tablet to edit.</p>
     </>
@@ -135,6 +136,7 @@ function Actions({ onFile, onDemo }: Entry) {
       <div className="lp-actions">
         <DesktopDownload />
         {onDemo && <Button className="lp-secondary" onClick={demo}><PlayIcon /> Open demo</Button>}
+        <SourceLink />
       </div>
       <p className="lp-hint">Drop it here or paste</p>
       {toast?.error && toast.id !== seen && (
@@ -143,6 +145,14 @@ function Actions({ onFile, onDemo }: Entry) {
         </div>
       )}
     </>
+  );
+}
+
+function SourceLink() {
+  return (
+    <a className="lp-secondary lp-source" href="https://github.com/emiltracht/pixel-shader" target="_blank" rel="noopener noreferrer">
+      <GitHubIcon /> Steal our code
+    </a>
   );
 }
 
