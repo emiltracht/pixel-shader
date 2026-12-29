@@ -341,7 +341,8 @@ const openWindow = async (link = "") => {
   const known = new Set((await pages()).map((p) => p.id));
   app.stdin.write(`window ${link}\n`);
   const win = await attach(await until("another window", async () => (await pages()).find((p) => !known.has(p.id))));
-  await until("it to load", async () => (await win.evaluate("document.readyState")) === "complete");
+  // Its first, blank page is "complete" too.
+  await until("it to load", () => win.evaluate(`location.protocol === "app:" && document.readyState === "complete" && document.body.innerText.length > 0`));
   return win;
 };
 
