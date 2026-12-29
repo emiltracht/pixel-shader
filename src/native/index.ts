@@ -8,7 +8,7 @@ import { frameCount, type BehaviourId, type Zone } from "../engine/types";
 import { fxPlane } from "../fx";
 import { hasMotion, indexLayers, isGroup, mergedParent, depthOf } from "../layers";
 import { ALL_PRESETS, PRESETS } from "../presets";
-import { compiledFor, renderComposite } from "../runtime";
+import { compiledZones, renderComposite } from "../runtime";
 import { defaultColour, dropMarks, effectOnly, handDrawn, isOverlay, nextZoneId, releaseOrphans, zoneName } from "../store";
 import { GROUPS, GROUP_ORDER, formatValue, groupOf, groupTitle, usesColour } from "../zoneUI";
 import { pixelsOf } from "./paint";
@@ -418,7 +418,7 @@ export function found(s: Session): string {
   const kind = zone.behaviour;
   if ((kind !== "stars" && kind !== "rain" && kind !== "snow") || param(zone.params, getBehaviour(kind), "source") === 1) return "";
   if (!isWholeLayer(zone) && !areaSize(s, zone)) return "";
-  const n = stateOf(compiledFor(s.doc as Parameters<typeof compiledFor>[0], s.version, true).get(zone.id), kind)?.count ?? 0;
+  const n = stateOf(compiledZones(s.doc, s.version, true).get(zone.id), kind)?.count ?? 0;
   const what = kind === "stars" ? "star" : kind === "rain" ? "drop" : "flake";
   return n ? `${n} ${what}${n === 1 ? "" : "s"} found` : `No ${what}s found here`;
 }

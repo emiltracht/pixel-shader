@@ -4,7 +4,7 @@ import { trackValue, zoneAt, zoneTracks } from "../engine/keys";
 import { stateOf } from "../engine/modes";
 import { smokeMouth } from "../engine/smoke";
 import { frameCount, type BehaviourId, type Zone } from "../engine/types";
-import { compiledFor } from "../runtime";
+import { compiledZones } from "../runtime";
 import { change, commit, zoneOf, type Session } from "./session";
 import { putKey } from "./tracks";
 
@@ -29,7 +29,7 @@ interface Guides {
 
 const PLACES: Partial<Record<BehaviourId, [string, string]>> = { relight: ["lightX", "lightY"], smoke: ["srcX", "srcY"], particles: ["srcX", "srcY"] };
 
-const compiled = (s: Session, id: number) => compiledFor(s.doc as Parameters<typeof compiledFor>[0], s.version, true).get(id);
+const compiled = (s: Session, id: number) => compiledZones(s.doc, s.version, true).get(id);
 
 /** Where particles come out as they are set at loop time `t`. */
 function emitter(s: Session, zone: Zone, t: number) {

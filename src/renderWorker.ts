@@ -24,6 +24,8 @@ interface LayerDesc {
   opacity: number;
   blend: BlendMode;
   snow: boolean;
+  /** Effects on an empty layer that work on what's below it. */
+  over?: boolean;
   /** Art animated by hand: each frame's picture and its compiled zones. */
   cels?: { imageKey: number; image: number; compiled: [number, number][] }[];
   /** A group animated as one: its layers. */
@@ -61,6 +63,7 @@ function snapshot(id: number) {
     opacity: l.opacity,
     blend: l.blend,
     snow: l.snow,
+    ...(l.over ? { over: true } : {}),
     ...(l.cels ? {
       cels: l.cels.map((c) => ({
         imageKey: c.imageKey, image: items.get(c.image) as PixelImage,

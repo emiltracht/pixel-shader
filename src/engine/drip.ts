@@ -1,7 +1,7 @@
 import type { CompiledZone } from "./compile";
 import { getBehaviour, param } from "./behaviours";
 import type { PixelImage, Zone } from "./types";
-import { A, cycles, hash, hexToPacked, luma } from "./util";
+import { A, cycles, darkerShade, disc, hash, hexToPacked, luma, ringPixels } from "./util";
 import { amountGate } from "./sockets";
 import type { Mode } from "./modes";
 import { effectLag } from "./wave";
@@ -106,6 +106,8 @@ export function compileDrip(
 const SWELL = 0.5;
 const FALL = 0.2;
 const SPLASH = 0.08;
+/** A ring spreads for longer than specks fly. */
+const RING = 0.18;
 
 export function renderDrip(
   img: PixelImage, z: Zone, d: Drip, inZone: Uint8Array, ph: number, out: Uint32Array,
@@ -121,13 +123,21 @@ export function renderDrip(
   const count = Math.min(d.spots.length, Math.max(1, Math.round(P("count"))));
   const cyc = cycles(P("speed"));
   const vari = P("variation");
-  const splash = P("splash") === 1;
+  const splash = P("splash");
+  const size = Math.max(1, Math.round(P("dropSize")));
+  const trail = Math.round(P("trail"));
   const picked = P("colours") === 1;
   const light = picked ? (hexToPacked(z.color) | 0xff000000) >>> 0 : d.light;
-  const shade = picked ? light : d.shade;
+  const shade = picked ? (P("shaded") === 1 ? darkerShade(light) : light) : d.shade;
   const plot = (x: number, y: number, col: number) => {
     if (x < 0 || y < 0 || x >= w || y >= h || !inZone[y * w + x]) return;
     out[y * w + x] = col;
+  };
+  /** A drop thicker than a pixel, its lowest row at (x, y) and its top one darker. */
+  const drop = (x: number, y: number) => {
+    const px = disc(size);
+    const top = px[0][1], bottom = px[px.length - 1][1];
+    for (const [dx, dy] of px) plot(x + dx, y - bottom + dy, dy === top ? shade : light);
   };
   // Amount socket (sockets.ts): how many drops let go at each moment.
   const gate = amountGate(z, img, c);
@@ -148,6 +158,15 @@ export function renderDrip(
     if (u < SWELL) {
       // A bead that grows, then hangs two pixels long just before it goes.
       if (u < SWELL * 0.25) continue;
+      if (size > 1) {
+        // A bigger bead swells out of the ledge a row at a time.
+        const rows = Math.min(size, 1 + Math.floor(((u / SWELL - 0.25) / 0.6) * size));
+        for (const [dx, dy] of disc(size)) {
+          const row = dy - disc(size)[0][1] - (size - rows);
+          if (row >= 0) plot(x + dx, y0 + row, light);
+        }
+        continue;
+      }
       plot(x, y0, light);
       if (u > SWELL * 0.7 && y1 > y0) { plot(x, y0, shade); plot(x, y0 + 1, light); }
       continue;
@@ -157,14 +176,30 @@ export function renderDrip(
       // Gravity: slow off the ledge, fast at the bottom; a short streak when fast.
       const s = (u - SWELL) / FALL;
       const y = Math.min(y1, y0 + 1 + Math.round((dist - 1) * s * s));
+      // Its trail, thinning to nothing: every other pixel in its last third.
+      for (let k = trail; k >= 1; k--) {
+        const Y = y - size + 1 - k;
+        if (Y > y0 && (k <= Math.ceil((trail * 2) / 3) || (Y & 1) === 0)) plot(x, Y, shade);
+      }
+      if (size > 1) { drop(x, y); continue; }
       plot(x, y, light);
       if (s > 0.4 && y - 1 > y0) plot(x, y - 1, shade);
       continue;
     }
-    if (!splash || u >= SWELL + FALL + SPLASH) continue;
+    if (!splash) continue;
+    if (splash === 2) {
+      const s = (u - SWELL - FALL) / RING;
+      if (s >= 1) continue;
+      const stage = Math.floor(s * 4), r = 1 + stage * Math.max(1, size - 0.5);
+      ringPixels(r, stage ? Math.max(0.6, r * 0.3) : 0).forEach(([dx, dy], i) => {
+        if (stage < 3 || i % 3) plot(x + dx, y1 + dy, stage < 2 ? light : shade);
+      });
+      continue;
+    }
+    if (u >= SWELL + FALL + SPLASH) continue;
     // Two specks thrown up and out, then a little further.
     const s = (u - SWELL - FALL) / SPLASH;
-    const r = s < 0.5 ? 1 : 2;
+    const r = (s < 0.5 ? 1 : 2) + size - 1;
     plot(x - r, y1 - r + 1, light);
     plot(x + r, y1 - r + 1, light);
   }

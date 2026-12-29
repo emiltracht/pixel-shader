@@ -6,8 +6,8 @@ import { renderFrame } from "./engine/render";
 import { setFrames, setSignals, type SceneSignal } from "./engine/sockets";
 import type { PixelImage, Zone } from "./engine/types";
 
-/** Whether a layer has visible snow. */
-export const hasSnow = (zones: Zone[]) => zones.some((z) => z.behaviour === "snow" && z.visible);
+/** Whether a layer has visible snow, or rain lit by the scene. */
+export const hasSnow = (zones: Zone[]) => zones.some((z) => z.visible && (z.behaviour === "snow" || (z.behaviour === "rain" && z.params.colours === 3)));
 import { A, repainted, setLoopSeconds } from "./engine/util";
 import { fade } from "./layers";
 
@@ -27,12 +27,18 @@ export interface FrameLayer {
   compiled: Map<number, CompiledZone>;
   opacity: number;
   blend: BlendMode;
-  /** Whether the layer, or one inside it, has visible snow (soloing aside): lit snow then reads the flattened art. */
+  /** Whether the layer, or one inside it, has visible snow or lit rain (soloing aside): it then reads the flattened art. */
   snow: boolean;
   /** Art animated by hand: the picture and its compiled zones on each frame of the art, played in turn. */
   cels?: Pick<FrameLayer, "imageKey" | "image" | "compiled">[];
   /** A group animated as one: its layers, bottom first, animated and stacked before its own zones run on the result. */
   inside?: FrameLayer[];
+  /**
+   * Effects on an empty layer that work on what the layers below show, as if
+   * drawn on it: `image` is those layers' still picture, what they're
+   * compiled from. Only what the effects change is theirs.
+   */
+  over?: boolean;
 }
 
 /** What a frame needs from the scene settings. */
@@ -69,12 +75,21 @@ export function drawFrame(layers: FrameLayer[], scene: FrameScene, ph: number, o
 }
 
 /** `under`: what's below the bottom layer (a group's layers have what's below the group). */
-function stackLayers(layers: FrameLayer[], scene: FrameScene, ph: number, out: Uint32Array, original: boolean, under: Uint32Array | null = null) {
+export function stackLayers(layers: FrameLayer[], scene: FrameScene, ph: number, out: Uint32Array, original: boolean, under: Uint32Array | null = null) {
   // (The first layer covers all of it.)
   if (!layers.length) out.fill(0);
   if (scratch.length !== out.length) scratch = new Uint32Array(out.length);
   let first = true;
   for (const l of layers) {
+    if (l.over) {
+      if (original) continue;
+      drawOver(l, scene, ph, out, under, scratch);
+      for (let i = 0; i < out.length; i++) {
+        const c = fade(scratch[i], l.opacity);
+        if (A(c)) out[i] = A(c) === 255 ? c : composite(out[i], c, "normal");
+      }
+      continue;
+    }
     const target = first ? out : scratch;
     const below = first ? under : under ? backdrop(under, out) : out;
     const { image, compiled } = l.cels ? celAt(l.cels, ph, scene.frames) : l;
@@ -102,6 +117,17 @@ function stackLayers(layers: FrameLayer[], scene: FrameScene, ph: number, out: U
   }
 }
 
+/** One frame of effects that work on what's below their empty layer: into `target`, only the pixels they change. */
+export function drawOver(l: FrameLayer, scene: FrameScene, ph: number, beneath: Uint32Array, under: Uint32Array | null, target: Uint32Array) {
+  const picture = workingCopy(l.image);
+  picture.data.set(beneath);
+  repainted(picture);
+  setBelow(under);
+  renderFrame(picture, l.zones, l.compiled, ph, target, scene.loopSeconds);
+  clipTo(scene.clip, picture, target);
+  for (let i = 0; i < target.length; i++) target[i] = target[i] === beneath[i] ? 0 : lift(target[i], beneath[i]);
+}
+
 /** What's below a layer inside a group: the layers under it in the group, over what's below the group. */
 function backdrop(under: Uint32Array, group: Uint32Array) {
   const b = new Uint32Array(group.length);
@@ -112,8 +138,17 @@ function backdrop(under: Uint32Array, group: Uint32Array) {
   return b;
 }
 
-/** Per group picture: the picture its zones animate (its edges are the still's). */
+/** Per still picture: the one its zones animate, repainted every frame (its edges are the still's). */
 const working = new WeakMap<PixelImage, PixelImage>();
+function workingCopy(still: PixelImage) {
+  let picture = working.get(still);
+  if (!picture) {
+    picture = { w: still.w, h: still.h, data: new Uint32Array(still.data.length) };
+    seedEdgeDistance(picture, edgeDistance(still));
+    working.set(still, picture);
+  }
+  return picture;
+}
 
 /**
  * A group animated as one at loop phase `ph`: its layers animated and
@@ -121,13 +156,7 @@ const working = new WeakMap<PixelImage, PixelImage>();
  * the group, left as what's below when it returns.
  */
 export function insideAt(l: Pick<FrameLayer, "image" | "inside">, scene: FrameScene, ph: number, under: Uint32Array | null) {
-  const still = l.image;
-  let picture = working.get(still);
-  if (!picture) {
-    picture = { w: still.w, h: still.h, data: new Uint32Array(still.data.length) };
-    seedEdgeDistance(picture, edgeDistance(still));
-    working.set(still, picture);
-  }
+  const picture = workingCopy(l.image);
   stackLayers(l.inside ?? [], scene, ph, picture.data, false, under);
   repainted(picture);
   setBelow(under);
@@ -183,25 +212,37 @@ let sceneArt: Uint32Array | null = null;
  * another). Kept until a layer, its blend or its visibility changes; null
  * when no layer has snow.
  */
-export function sceneOf(layers: Pick<FrameLayer, "imageKey" | "image" | "snow" | "opacity" | "blend">[], n: number) {
+export function sceneOf(layers: Still[], n: number) {
   if (!layers.some((l) => l.snow)) return null;
-  const key = layers.map((l) => `${l.imageKey}:${l.blend}:${l.opacity}`).join(",");
+  const key = stillKey(layers);
   if (key !== sceneKey || sceneArt?.length !== n) {
-    sceneArt = new Uint32Array(n);
-    let first = true;
-    for (const l of layers) {
-      const d = l.image.data;
-      const op = l.opacity;
-      for (let i = 0; i < n; i++) {
-        const c = fade(d[i], op);
-        if (first) sceneArt[i] = c;
-        else if (A(c)) sceneArt[i] = A(c) === 255 && l.blend === "normal" ? c : composite(sceneArt[i], c, l.blend);
-      }
-      first = false;
-    }
+    sceneArt = flattenStill(layers, n);
     sceneKey = key;
   }
   return sceneArt;
+}
+
+type Still = Pick<FrameLayer, "imageKey" | "image" | "snow" | "opacity" | "blend" | "over">;
+/** What a flattened still depends on. */
+export const stillKey = (layers: Still[]) => layers.filter((l) => !l.over).map((l) => `${l.imageKey}:${l.blend}:${l.opacity}`).join(",");
+
+/** The untouched art of these layers, bottom first, flattened. */
+export function flattenStill(layers: Still[], n: number) {
+  const out = new Uint32Array(n);
+  let first = true;
+  for (const l of layers) {
+    // (Effects on an empty layer have no art of their own.)
+    if (l.over) continue;
+    const d = l.image.data;
+    const op = l.opacity;
+    for (let i = 0; i < n; i++) {
+      const c = fade(d[i], op);
+      if (first) out[i] = c;
+      else if (A(c)) out[i] = A(c) === 255 && l.blend === "normal" ? c : composite(out[i], c, l.blend);
+    }
+    first = false;
+  }
+  return out;
 }
 
 /** Outside the clip (see SceneSettings), a frame shows the art as it is. */

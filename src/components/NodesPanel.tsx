@@ -11,7 +11,7 @@ import {
   type NodeType, type SNode, type SocketDef, type SocketKind, type ZoneGraph,
 } from "../engine/sockets";
 import type { Zone } from "../engine/types";
-import { compiledFor, sceneSockets, useCompileTick } from "../runtime";
+import { compiledZones, sceneSockets, useCompileTick } from "../runtime";
 import { playhead, useStore, ZOOM_STEP } from "../store";
 import { ModeIcon } from "../ui/ModeIcon";
 import { Button, IconButton, PanelTips, Tip, cn } from "../ui/primitives";
@@ -1180,7 +1180,7 @@ function useFrameCtx(target: Target, graph: ZoneGraph, zone: Zone | null): Ctx {
   const settings = useStore((s) => s.settings);
   const labelsVersion = useStore((s) => s.labelsVersion);
   useCompileTick((t) => t.tick);
-  const compiled = zone && image ? compiledFor(useStore.getState() as Parameters<typeof compiledFor>[0], labelsVersion).get(zone.id) ?? null : null;
+  const compiled = zone && image ? compiledZones(useStore.getState(), labelsVersion).get(zone.id) ?? null : null;
   const ph = playhead({ frame, settings });
   // The scene's loop length and frames, as they are now (spans and Hold read them), not as the last render left them.
   sceneSockets(settings);

@@ -1,7 +1,8 @@
 import { getBehaviour, param } from "./behaviours";
 import type { PixelImage, Stamp, Zone } from "./types";
-import { A, B, G, R, TAU, blend, colorDist, cycles, hash, hexToPacked, loopScale, luma, pack, rng, snap } from "./util";
+import { A, B, G, R, TAU, blend, colorDist, cycles, hash, hexToPacked, loopScale, luma, mixColour, pack, pickedShapes, rng, slotColour, snap } from "./util";
 import type { Mode } from "./modes";
+import { effectLag } from "./wave";
 
 /**
  * Stars: twinkling points of light, as an overlay.
@@ -43,6 +44,8 @@ export interface StarShape {
 
 /** Whole layer: from this radius on, a star twinkles by changing size. */
 const BIG_RING = 3;
+/** Twinkle below this never dims a star as far as the next step. */
+const FAINT = 0.29;
 /** Whole layer: shapes with more pixels than this aren't stars (a painted backdrop) and stay as they are. */
 const WHOLE_MAX = 2500;
 
@@ -113,6 +116,17 @@ function builtIn(colour: number): StarShape[] {
   s[12] = c(255);
   for (const [i, a] of [[7, 190], [11, 190], [13, 190], [17, 190], [2, 90], [10, 90], [14, 90], [22, 90]]) s[i] = c(a);
   return [dot, plus, makeShape(5, 5, s)];
+}
+
+/** Warm and cool starlight, and how far a star leans toward it. */
+const WARM = pack(255, 176, 96), COOL = pack(120, 176, 255), LEAN = 0.45;
+
+/** The colours scattered stars come in. */
+function starColours(z: Zone, colours: number): number[] {
+  const own = hexToPacked(z.color);
+  if (colours === 1) return [own, own, mixColour(own, WARM, LEAN), mixColour(own, COOL, LEAN)];
+  if (colours !== 2) return [own];
+  return [own, ...["c2", "c3", "c4"].map((s) => slotColour(z, s)).filter((c): c is number => c !== null)];
 }
 
 /**
@@ -283,13 +297,12 @@ export function compileStars(img: PixelImage, mask: Int32Array, inZone: Uint8Arr
       xs.push(x0); ys.push(y0); bgs.push(s.bg);
     }
   } else {
-    const [dot, plus, sparkle] = builtIn(hexToPacked(zone.color));
-    const picked = (zone.stamps ?? [])
-      .filter((s) => s && s.w > 0 && s.h > 0 && s.data?.length === s.w * s.h)
-      .map((s) => makeShape(s.w, s.h, Uint32Array.from(s.data, (v) => v >>> 0)));
+    const colours = starColours(zone, P("colours"));
+    const picked = pickedShapes(zone).map((s) => makeShape(s.w, s.h, Uint32Array.from(s.data, (v) => v >>> 0)));
     const kind = P("shape");
     const usePicked = kind === 3 && picked.length > 0;
-    shapes.push(...(usePicked ? picked : [dot, plus, sparkle]));
+    if (usePicked) shapes.push(...picked);
+    else for (const c of colours) shapes.push(...builtIn(c));
     const choose = () => {
       if (usePicked) return Math.floor(rand() * picked.length);
       if (kind === 0) return 0;
@@ -311,7 +324,8 @@ export function compileStars(img: PixelImage, mask: Int32Array, inZone: Uint8Arr
       }
       if (!ok) continue;
       taken.push(p);
-      const si = choose();
+      // (Dot, plus and sparkle in each colour, one after another.)
+      const si = choose() + (usePicked || colours.length < 2 ? 0 : 3 * Math.floor(hash(taken.length, zone.seed, 95) * colours.length));
       shapeOf.push(si);
       xs.push(x - shapes[si].cx);
       ys.push(y - shapes[si].cy);
@@ -369,6 +383,8 @@ function resize(img: PixelImage, sh: StarShape, x0: number, y0: number, radius: 
 export function renderStars(
   img: PixelImage, z: Zone, st: Stars, mask: Int32Array, inZone: Uint8Array,
   bbox: { x0: number; y0: number; x1: number; y1: number }, ph: number, out: Uint32Array,
+  /** Wave: per image pixel, how many cycles later a star there twinkles. */
+  lag: Float32Array | null = null,
 ) {
   const def = getBehaviour("stars");
   const P = (id: string) => param(z.params, def, id);
@@ -380,15 +396,19 @@ export function renderStars(
 
   for (let i = 0; i < st.count; i++) {
     const sh = st.shapes[st.shape[i]];
-    const s = Math.sin(TAU * (st.rate[i] * cyc * ph + st.phase[i]));
+    const at = lag ? lag[Math.min(h - 1, Math.max(0, st.y[i] + sh.cy)) * w + Math.min(w - 1, Math.max(0, st.x[i] + sh.cx))] : 0;
+    const s = Math.sin(TAU * (st.rate[i] * (cyc * ph - at) + st.phase[i]));
     // Mostly bright with brief dips, like real twinkling.
     const dip = Math.pow(0.5 - 0.5 * s, 2);
-    const v = 1 - twinkle * dip;
+    // Too little to reach the first step down: only a share of the stars dims.
+    const big = st.whole && sh.maxRing >= BIG_RING;
+    const far = twinkle >= FAINT || big ? twinkle : twinkle > 0 && hash(i, z.seed, 93) < twinkle / FAINT ? 0.35 : 0;
+    const v = 1 - far * dip;
     const level = v > 0.72 ? 2 : v > 0.4 ? 1 : 0;
     const base = 1 - depth * 0.65 * st.rnd[i];
     const bg = st.bg[i];
     const flash = sparkle > 0 && s > 0.9 && hash(i, z.seed, 91) < sparkle;
-    if (st.whole && sh.maxRing >= BIG_RING) {
+    if (big) {
       // A big drawn star changes size: redrawn smaller from its own pixels,
       // and a sparkling one swells a pixel or two at its brightest.
       const r = flash ? sh.maxRing + (s > 0.96 ? 2 : 1) : Math.round(sh.maxRing * v);
@@ -450,18 +470,20 @@ export function renderStars(
     }
     const span = st.whole ? Math.min(w, h) : Math.min(bbox.x1 - bbox.x0, bbox.y1 - bbox.y0);
     const len = Math.max(10, Math.min(70, span * 0.6));
+    const way = P("meteorWay");
+    const TAIL = Math.max(1, Math.round(P("meteorTail")));
     const DUR = Math.min(0.5, 0.11 / loopScale());
     for (let j = 0; j < shooting; j++) {
       const t0 = hash(j, z.seed, 5) * (1 - DUR);
       const tau = (ph - t0) / DUR;
       if (tau < 0 || tau >= 1) continue;
       const start = st.whole ? Math.floor(hash(j, z.seed, 6) * w * h) : mask[Math.floor(hash(j, z.seed, 6) * mask.length)];
-      const left = hash(j, z.seed, 7) < 0.5;
-      const ang = ((left ? 205 : 335) + (hash(j, z.seed, 8) - 0.5) * 30) * (Math.PI / 180);
+      const left = way === 2 || (way === 0 && hash(j, z.seed, 7) < 0.5);
+      const ang = ((way === 3 ? 270 : left ? 205 : 335) + (hash(j, z.seed, 8) - 0.5) * 30) * (Math.PI / 180);
       const dx = Math.cos(ang), dy = -Math.sin(ang);
       const hx = (start % w) + dx * len * tau, hy = Math.floor(start / w) + dy * len * tau;
       const fade = Math.sin(Math.PI * tau);
-      const TAIL = 7;
+
       for (let k = TAIL; k >= 0; k--) {
         const X = Math.round(hx - dx * k), Y = Math.round(hy - dy * k);
         if (X < 0 || Y < 0 || X >= w || Y >= h || (!st.whole && !inZone[Y * w + X])) continue;
@@ -475,5 +497,5 @@ export function renderStars(
 export const starsMode: Mode<Stars> = {
   overlay: true,
   compile: (img, zone, c) => compileStars(img, c.mask, c.inZone, zone),
-  render: (img, z, c, s, t, out) => renderStars(img, z, s, c.mask, c.inZone, c.bbox, t, out),
+  render: (img, z, c, s, t, out) => renderStars(img, z, s, c.mask, c.inZone, c.bbox, t, out, effectLag(img, z, c)),
 };

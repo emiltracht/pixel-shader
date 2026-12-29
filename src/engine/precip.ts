@@ -2,7 +2,10 @@ import type { CompiledZone } from "./compile";
 import { getBehaviour, param } from "./behaviours";
 import { detect, shapesOnLayer } from "./stars";
 import type { PixelImage, Zone } from "./types";
-import { A, B, G, R, SPEED_REF, TAU, blend, colorDist, cycles, hash, hexToPacked, loopScale, luma, pack, sameAsStamp, snap, stampOf, type PictureStamp } from "./util";
+import {
+  A, B, G, R, SPEED_REF, TAU, blend, colorDist, cycles, darkerShade, disc, hash, hexToPacked, loopScale, luma, mixColour, pack, ringPixels, sameAsStamp,
+  slotColour, snap, stampOf, type PictureStamp,
+} from "./util";
 import { amountGate } from "./sockets";
 import type { Mode } from "./modes";
 import { effectLag } from "./wave";
@@ -90,6 +93,8 @@ const mask1 = (rows: string[]): PrecipShape => {
 };
 /** Built-in shapes for Dots and Mixed. */
 const DOT = mask1(["#"]);
+/** Dots, by how many px across. */
+const DOTS = [DOT, mask1(["##", "##"]), mask1([".#.", "###", ".#."])];
 const SQUARE = mask1(["##", "##"]);
 const PLUS = mask1([".#.", "###", ".#."]);
 /** Flakes by size (px across): a dim speck, small diamonds and crosses, two small crystals, a big one. */
@@ -117,12 +122,31 @@ function flakeStep(px: number) {
 /** How much a built-in shape's dimmer pixels stand out, by brightness (see mask1). */
 const LEVEL = [0, 0.75, 0.9, 1];
 
-/** How long a splash lasts, in seconds, and its stages. */
-const SPLASH: { t: number; px: [number, number][] }[] = [
-  { t: 0.09, px: [[-1, -1], [1, -1]] },
-  { t: 0.18, px: [[-2, -2], [2, -2]] },
-  { t: 0.26, px: [[-3, -1], [3, -1]] },
+interface Splash { t: number; px: [number, number][] }
+/** A splash's stages (Specks, Crown, Ring), each until `t` seconds after the drop lands. */
+const SPLASHES: Splash[][] = [
+  [
+    { t: 0.09, px: [[-1, -1], [1, -1]] },
+    { t: 0.18, px: [[-2, -2], [2, -2]] },
+    { t: 0.26, px: [[-3, -1], [3, -1]] },
+  ],
+  [
+    { t: 0.08, px: [[0, -1], [-1, 0], [1, 0]] },
+    { t: 0.17, px: [[0, -3], [-1, -2], [1, -2], [-2, -1], [2, -1]] },
+    { t: 0.26, px: [[0, -2], [-2, -2], [2, -2], [-3, 0], [3, 0]] },
+  ],
 ];
+/** Splash shape and Splash size, at the size chosen (1 as drawn above). */
+function splashStages(style: number, size: number): Splash[] {
+  if (style === 2) {
+    return [1, 2, 3, 4].map((k) => {
+      const ring = ringPixels(1 + (k - 1) * size, Math.max(k > 1 ? 1 : 0, (k - 1) * size * 0.4));
+      // It breaks up as it fades.
+      return { t: 0.1 * k, px: k === 4 ? ring.filter((_, i) => i % 3 !== 0) : ring };
+    });
+  }
+  return SPLASHES[style === 1 ? 1 : 0].map((s) => ({ t: s.t, px: s.px.map(([x, y]): [number, number] => [x * size, y * size]) }));
+}
 
 export function compilePrecip(
   img: PixelImage, mask: Int32Array, inZone: Uint8Array, zone: Zone,
@@ -168,7 +192,14 @@ export function compilePrecip(
     stamps.push(shapes.length);
     shapes.push({ w: s.w, h: s.h, data: d, own: true, n: d.filter((v) => A(v) > 0).length });
   }
-  const ground = tree && source !== 2 ? tree.map((g, p) => g & inZone[p]) : null;
+  let ground = tree && source !== 2 ? tree.map((g, p) => g & inZone[p]) : null;
+  if (P("land") === 2 && source !== 2) {
+    // Area's bottom: the lowest pixel of every column.
+    ground = new Uint8Array(data.length);
+    const lowest = new Map<number, number>();
+    for (const p of mask) lowest.set(p % w, Math.max(lowest.get(p % w) ?? 0, p));
+    for (const p of lowest.values()) ground[p] = 1;
+  }
   let skyLightest = -1;
   const onGround = new Uint8Array(palette.length);
   if (ground) for (let i = 0; i < px.length; i++) if (ground[px[i]]) onGround[pal[i]] = 1;
@@ -474,29 +505,38 @@ export function renderPrecip(
   const T = loop / cycles(1);
 
   // Colours from the art: the lightest, a step darker for the back layer.
-  const picked = P("colours") === 2 || f.lightest < 0;
+  const colours = P("colours");
+  const picked = colours === 2 || f.lightest < 0;
+  const shades = colours === 2 && P("shaded") === 1;
   const front = picked ? hexToPacked(z.color) : f.palette[f.lightest];
-  const backCol = picked ? front : f.palette[f.palDown[f.lightest]];
+  const far = colours === 2 ? slotColour(z, "far") : null;
+  const backCol = far ?? (picked ? (shades ? darkerShade(front) : front) : f.palette[f.palDown[f.lightest]]);
+  /** What each layer is drawn in, front to back. */
+  const layerCol = [front, far === null ? front : mixColour(front, far, 0.5), P("depth") > 0 ? backCol : front];
   /** A built-in shape's dimmer pixels (see mask1): a shade or two darker in the art's colours; a picked colour stays as it is. */
   const dimmed = (col: number, level: number) => {
-    if (picked || level >= 3) return col;
+    if (level >= 3) return col;
+    if (picked) return shades ? darkerShade(col, 3 - level) : col;
     let i = col === front ? f.lightest : f.palDown[f.lightest];
     for (let k = level; k < 3; k++) i = f.palDown[i];
     return f.palette[i];
   };
-  const lighter = rain && P("colours") === 0 && f.lightest >= 0;
+  const lighter = rain && colours === 0 && f.lightest >= 0;
   // Lit snow takes its colours from the picture as seen (when rendering the
   // whole of it; else this layer), so it works on a layer of its own too.
   const seen = scene && scene.length === data.length ? scene : data;
-  const lm = !rain && P("colours") === 0 ? lightFor(seen, w, h, seen === data ? img : null) : null;
-  const litSnow = !!lm?.palette.length;
-  const glare = litSnow ? P("glare") : 0;
+  const lm = colours === (rain ? 3 : 0) ? lightFor(seen, w, h, seen === data ? img : null) : null;
+  const litUp = !!lm?.palette.length;
+  const glare = litUp ? P("glare") : 0;
 
+  /** How solid what's being drawn is: Far opacity on the layer it's in, and a tail going see-through. */
+  let solid = 1;
   const plot = (x: number, y: number, col: number) => {
     if (x < 0 || y < 0 || x >= w || y >= h) return;
     const p = y * w + x;
     if (!whole && !inZone[p]) return;
-    out[p] = A(col) === 255 ? col : blend(out[p], col, A(col) / 255);
+    const a = (A(col) / 255) * solid;
+    out[p] = a >= 1 ? col : blend(out[p], col, a);
   };
   /** Rain, Lighter: the sky under the streak, `k` steps lighter. */
   const plotLighter = (x: number, y: number, k: number) => {
@@ -508,7 +548,7 @@ export function renderPrecip(
     // On painted ground with no lighter shade of its own (brown earth, a dark
     // hill), the splash would vanish: the sky's lightest colour instead.
     if (j === i && f.ground?.[p] && f.skyLightest >= 0) j = f.skyLightest;
-    out[p] = f.palette[j];
+    out[p] = solid >= 1 ? f.palette[j] : blend(out[p], f.palette[j], solid);
   };
   /**
    * Snow, Lit by the scene: the art's colour nearest to the smoothed art
@@ -560,7 +600,7 @@ export function renderPrecip(
     if (!inZone[p]) return;
     if (j === undefined) j = litAt(p, back);
     // (Over something brighter still, like the bulb itself, it's lost in the glare.)
-    if (j >= 0 && luma(lm!.palette[j]) > luma(seen[p])) out[p] = lm!.palette[j];
+    if (j >= 0 && luma(lm!.palette[j]) > luma(seen[p])) out[p] = solid >= 1 ? lm!.palette[j] : blend(out[p], lm!.palette[j], solid);
   };
 
   // Lightning: the whole area flashes a step or two lighter, twice.
@@ -604,9 +644,18 @@ export function renderPrecip(
   const v = Math.max(1, P("fall"));
   const sway = rain ? 0 : P("sway");
   const jitter = rain ? 0 : P("jitter");
-  const len = rain ? Math.max(1, P("length")) : 0;
+  const shapeKind = P("shape");
+  const drizzle = rain && shapeKind === 1, tear = rain && shapeKind === 2;
+  const len = !rain ? 0 : drizzle ? 1 : Math.max(tear ? 3 : 1, P("length"));
+  const thick = Math.max(1, Math.round(P("thickness")));
   const splashes = rain ? P("splashes") : 0;
-  const fading = rain && P("tail") === 1;
+  const stages = rain && f.ground ? splashStages(P("splashStyle"), Math.max(1, Math.round(P("splashSize")))) : [];
+  const rest = rain ? 0 : P("rest") * T;
+  const tail = rain ? P("tail") : 0;
+  const farOpacity = P("farOpacity");
+  const layers = depth > 0 ? Math.round(P("layers")) : 1;
+  /** Which layer a scattered one is in, from its random number: with two, the front and the furthest back. */
+  const layerOf = (v: number) => (layers <= 1 ? 0 : layers === 2 ? (v < 0.45 ? 0 : 2) : v < 0.3 ? 0 : v < 0.65 ? 1 : 2);
   // How much lighter a front streak is than what's behind it, at least (further back, less).
   // Brightness 0 (files from before it existed): plain steps lighter, as they played then.
   const contrast = rain && P("bright") > 0 ? Math.round(6 + 60 * P("bright")) : 0;
@@ -614,8 +663,8 @@ export function renderPrecip(
   const sheets = rain && !anchored ? P("sheets") : 0;
   const sheetLen = Math.max(12, Math.max(box.x1 - box.x0, box.y1 - box.y0) / 2.5);
   const sheetDir = ux >= 0 ? 1 : -1;
-  const shapeKind = P("shape");
   const flakeSize = flakeStep(P("flakeSize"));
+  const dotSize = Math.max(1, Math.round(P("dotSize")));
   const usePicked = !anchored && shapeKind === 3 && f.stamps.length > 0;
   let biggest = 1;
   for (let i = 0; i < f.count; i++) biggest = Math.max(biggest, f.shapes[i].n);
@@ -627,14 +676,15 @@ export function renderPrecip(
       Math.abs(uy) > 1e-6 ? (box.y1 - box.y0 + 1) / Math.abs(uy) : Infinity,
       Math.abs(ux) > 1e-6 ? (box.x1 - box.x0 + 1) / Math.abs(ux) : Infinity,
     );
-    const meanSpeed = v * (depth > 0 ? 0.3 * (1 + 0.3 * depth) + 0.35 * (1 - 0.1 * depth) + 0.35 * (1 - 0.5 * depth) : 1);
+    const at = [1 + 0.3 * depth, 1 - 0.1 * depth, 1 - 0.5 * depth];
+    const meanSpeed = v * (layers >= 3 ? 0.3 * at[0] + 0.35 * at[1] + 0.35 * at[2] : layers === 2 ? 0.45 * at[0] + 0.55 * at[2] : at[0]);
     const typical = Math.max(0.05, (chord + 2 * (len + sway + 4)) / meanSpeed);
     n = Math.min(4000, Math.round((Math.max(0, Math.round(P("count"))) * T) / typical));
   }
 
   /** Built-in snow shape for a layer (0 = front). */
   const snowShape = (layer: number, r: number, r2: number) => {
-    if (shapeKind === 0) return DOT;
+    if (shapeKind === 0) return DOTS[Math.max(0, Math.min(DOTS.length, dotSize) - 1 - layer)];
     // Flakes: the chosen size in front (between two sizes, some of each), a
     // size smaller each layer further back.
     if (shapeKind === 1) {
@@ -660,8 +710,7 @@ export function renderPrecip(
       cx = f.x[i] + (sh.w - 1) / 2;
       cy = f.y[i] + (sh.h - 1) / 2;
     } else {
-      const mine = depth <= 0 ? 0 : r(3) < 0.3 ? 0 : r(3) < 0.65 ? 1 : 2;
-      if (mine !== layer || !mask.length) continue;
+      if (layerOf(r(3)) !== layer || !mask.length) continue;
       back = layer / 2;
       const p = mask[Math.floor(r(1) * mask.length)];
       cx = p % w; cy = Math.floor(p / w);
@@ -672,7 +721,8 @@ export function renderPrecip(
     const speed = v * (1 + vari * (r(4) - 0.5) * 0.6) * speedK;
     const L = rain && !sh ? Math.max(1, Math.round(len * (1 - back * depth * 0.55) * (1 - vari * 0.3 * r(5)))) : 0;
     const amp = sway * (1 - 0.5 * back * depth) * (1 - vari * 0.5 + vari * r(6));
-    const extent = sh ? Math.max(sh.w, sh.h) : L;
+    const T0 = rain && !sh ? Math.max(1, thick - layer) : 1;
+    const extent = sh ? Math.max(sh.w, sh.h) : L + T0 - 1 + (tear ? 1 : 0);
     const m = extent + amp + (jitter > 0 && !anchored ? 2 : 0) + 3;
     // The line it falls along, through its spot, clipped to the area, and
     // how long it takes from one end to the other.
@@ -695,7 +745,7 @@ export function renderPrecip(
         splash = rain && r(8) < splashes;
       }
     }
-    const ends = Math.min(D, (land - sIn) / speed + (splash ? SPLASH[SPLASH.length - 1].t : 0));
+    const ends = Math.min(D, (land - sIn) / speed + (splash ? stages[stages.length - 1].t : 0)) + (land < sOut ? rest : 0);
     // It sets off once per base cycle, at its own moment (drawn ones: so they're
     // where they were drawn at the start), or in a sweep with the wave.
     const lagAt = lag ? lag[Math.min(h - 1, Math.max(0, Math.round(cy))) * w + Math.min(w - 1, Math.max(0, Math.round(cx)))] : 0;
@@ -706,12 +756,14 @@ export function renderPrecip(
     const swings = 1 + Math.floor(r(10) * (1 + 2 * vari));
     // (Drawn ones are mid-swing, on their drawn spot, at the start.)
     const swing0 = anchored ? -swings * (-sIn / speed) / T : r(11);
-    const col = layer === 2 && depth > 0 ? backCol : front;
+    const col = layerCol[layer];
+    const veil = 1 - (1 - farOpacity) * (depth > 0 ? back : 0);
 
     const trips = Math.max(1, Math.round(loop / every));
     for (let c = Math.ceil((t - ends - off) / every); c <= Math.floor((t - off) / every); c++) {
-      const a = t - c * every - off;
+      let a = t - c * every - off;
       if (a < 0 || a >= ends) continue;
+      solid = veil;
       if (gate && !gate(hash(i, ((c % trips) + trips) % trips, z.seed + 91), (c * every + off) / loop, cx, cy)) continue;
       // Sheets: whether this trip falls, from where the curtains were when it set off.
       if (sheets > 0) {
@@ -721,15 +773,24 @@ export function renderPrecip(
         const d = 0.5 + 0.5 * Math.sin(TAU * (across - sheetDir * t0));
         if (hash(i, z.seed + 31) > 1 - sheets * (1 - d * d)) continue;
       }
-      const s = sIn + speed * a;
-      if (s >= land) {
+      let s = sIn + speed * a;
+      if (s >= land && rest > 0) {
+        // Lying where it landed; half gone just before it melts.
+        const lies = a - (land - sIn) / speed;
+        if (lies >= rest) continue;
+        if (lies > rest * 0.75) solid *= 0.5;
+        s = land - 1e-6;
+        a = Math.max(0, (s - sIn) / speed);
+      } else if (s >= land) {
         if (!splash) continue;
-        const stage = SPLASH.find((st) => (s - land) / speed < st.t);
+        const stage = stages.find((st) => (s - land) / speed < st.t);
         if (!stage) continue;
         const X = snap(cx + ux * land), Y = snap(cy + uy * land);
         const sc = sh?.own ? sh.data.find((v) => A(v) === 255) ?? col : col;
+        const lit = litUp && !sh ? litAt(Math.min(h - 1, Math.max(0, Y)) * w + Math.min(w - 1, Math.max(0, X)), back) : -1;
         for (const [dx, dy] of stage.px) {
           if (lighter && !sh) plotLighter(X + dx, Y + dy, layer === 0 ? 2 : 1);
+          else if (litUp && !sh) plotLit(X + dx, Y + dy, back, lit);
           else plot(X + dx, Y + dy, sc);
         }
         continue;
@@ -755,7 +816,7 @@ export function renderPrecip(
         // Lit: one colour per brightness for the whole flake, from its middle,
         // so it reads as one shape.
         const mid = Math.min(h - 1, Math.max(0, snap(y))) * w + Math.min(w - 1, Math.max(0, snap(x)));
-        const lit = litSnow && !sh.own ? [0, 1, 2, 3].map((v) => (v ? litAt(mid, back, LEVEL[v]) : -1)) : null;
+        const lit = litUp && !sh.own ? [0, 1, 2, 3].map((v) => (v ? litAt(mid, back, LEVEL[v]) : -1)) : null;
         for (let k = 0; k < sh.data.length; k++) {
           const v = sh.data[k];
           if (!v) continue;
@@ -767,14 +828,33 @@ export function renderPrecip(
         // pixel per row (or column, when it's blown flatter than 45°), the
         // same staircase for every streak so they read as clean lines.
         // Fading: the head brightest, the back of the tail a step fainter.
+        // See-through: every pixel further back shows more of what's behind it.
         const X = snap(x), Y = snap(y);
-        for (let k = 0; k < L; k++) {
+        const mid = Math.min(h - 1, Math.max(0, Y)) * w + Math.min(w - 1, Math.max(0, X));
+        const bright = litUp ? litAt(mid, back) : -1, dim = litUp ? litAt(mid, back, LEVEL[1]) : -1;
+        const drop = (px: number, py: number, faint: boolean) => {
+          if (lighter) plotLighter(px, py, (layer === 0 ? 2 : 1) - (faint && layer === 0 ? 1 : 0));
+          else if (litUp) plotLit(px, py, back, faint ? dim : bright);
+          else plot(px, py, faint ? dimmed(col, 2) : col);
+        };
+        if (drizzle) {
+          for (const [dx, dy] of disc(T0)) drop(X + dx, Y + dy, false);
+          continue;
+        }
+        for (let k = L - 1; k >= 0; k--) {
           const sx = steep ? -snap(k * slope) : -k * Math.sign(ux);
           const sy = steep ? -k * Math.sign(uy) : -snap(k * slope);
-          const faint = fading && L > 2 && k >= Math.ceil(L * 0.6);
-          if (lighter) plotLighter(X + sx, Y + sy, (layer === 0 ? 2 : 1) - (faint && layer === 0 ? 1 : 0));
-          else plot(X + sx, Y + sy, faint ? dimmed(col, 2) : col);
+          const faint = tear ? true : tail === 1 && L > 2 && k >= Math.ceil(L * 0.6);
+          solid = veil * (tail === 2 && !tear ? 1 - k / L : 1);
+          // Thicker: the same staircase again beside it, its last bit a pixel wide.
+          const wide = tear || (k === L - 1 && L > 2) ? 1 : T0;
+          for (let j = 0; j < wide; j++) {
+            const o = j - Math.floor((wide - 1) / 2);
+            drop(X + sx + (steep ? o : 0), Y + sy + (steep ? 0 : o), faint);
+          }
         }
+        solid = veil;
+        if (tear) for (const [dx, dy] of disc(T0 + 1)) drop(X + dx, Y + dy, false);
       }
     }
   }

@@ -4,7 +4,7 @@ import { frameCount } from "../engine/types";
 import { flattenGroup, hasMotion, indexLayers, isGroup, isInside, mergedParent, orderTree, type LayerInfo } from "../layers";
 import { packedFx, rle, sanitize, sanitizeSettings, storedSettings, unpackedFx, unrle, upgradeOf, type StoredSettings } from "../persist";
 import type { FxMaps } from "../fx";
-import { exportFrames, insideOf, lightScene, moves } from "../runtime";
+import { belowOf, exportFrames, insideOf, lightScene, moves } from "../runtime";
 import type { Doc, LayerData } from "../store";
 import { rlePixels } from "./wire";
 import { MAX_LAYER_PIXELS, MAX_PIXELS } from "../io";
@@ -634,7 +634,7 @@ function resultOf<T>(
     const hand = doc.art?.cels[info.id];
     const art = encoder(w, h, pack, equal), fx = encoder(w, h, pack, equal);
     let next = 0;
-    const lifted = exportFrames(d, version, doc.settings, !!opts.fxLayers && (info.blend ?? "normal") === "normal", scene, hand, inside, (f, a, o) => {
+    const lifted = exportFrames(d, version, doc.settings, !!opts.fxLayers && (info.blend ?? "normal") === "normal", scene, hand, inside, { info, below: belowOf(doc, labelsVersion, info) }, (f, a, o) => {
       for (; starts[next] === f; next++) {
         if (!hand) art.add(a);
         if (o) fx.add(o);

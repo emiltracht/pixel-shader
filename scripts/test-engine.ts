@@ -362,7 +362,6 @@ block("wave: every behaviour has the Wave setting", 1, [], () => {
     wave: "is a wave already",
     fire: "has its own licking wave (Lick, Length)",
     shimmer: "already travels as a wave (Flow, Length)",
-    stars: "not yet",
   };
   const missing = BEHAVIOURS.filter((b) => !b.params.some((p) => p.id === "wave") && !WAVE_EXEMPT[b.id]).map((b) => b.id);
   const stale = Object.keys(WAVE_EXEMPT).filter((id) => getBehaviour(id as BehaviourId).params.some((p) => p.id === "wave"));
@@ -502,7 +501,7 @@ block("wave", 98, ["bob", "breathe", "leaves"], () => {
     const map = new Map([[1, compiled(sp.img, sp.labels, zone, marks)]]);
     return [...phases, 1].map((ph) => draw(sp.img, sp.labels, zone, ph, SPEED_REF, map));
   };
-  const effects = new Set<string>(["shine", "sparkle", "glow", "cycle", "falling", "rain", "snow", "drip", "smoke", "particles", "boil", "dissolve", ...LIGHT_MODES]);
+  const effects = new Set<string>(["shine", "sparkle", "glow", "cycle", "falling", "rain", "snow", "drip", "smoke", "particles", "boil", "dissolve", "stars", ...LIGHT_MODES]);
   const waved = BEHAVIOURS.filter((d) => d.params.some((p) => p.id === "wave") && !effects.has(d.id));
   check("wave: offered by every mode that moves pieces", waved.length === 16, waved.map((d) => d.id).join(" "));
   const bad: string[] = [];

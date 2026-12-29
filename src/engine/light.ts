@@ -2,7 +2,7 @@ import { getBehaviour, param } from "./behaviours";
 import { composite } from "./blend";
 import { computeNormals, fromOklab, NORMAL_STRENGTH, oklab, type Normals } from "./normals";
 import type { PixelImage, Zone } from "./types";
-import { A, TAU, clamp, cycles, hexToPacked, memoOf, pack } from "./util";
+import { A, BAYER, NIGHT, TAU, clamp, cycles, hexToPacked, memoOf, mixColour, pack, slotColour } from "./util";
 import type { Mode } from "./modes";
 import { effectLag } from "./wave";
 
@@ -111,8 +111,6 @@ function sameHue(p: [number, number, number], q: [number, number, number]) {
   return d <= Math.PI / 4;
 }
 
-/** 4×4 ordered dither thresholds. */
-const BAYER = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5].map((v) => (v + 0.5) / 16);
 
 // Facing depends on the relief and sliders, never on frame time. Float64 keeps
 // the exact values the scalar calculation used (Float32 would change pixels).
@@ -135,9 +133,16 @@ export function shader(img: PixelImage, z: Zone, lit: Lit, out: Uint32Array, mat
   if (facing && (facing.round !== round || facing.detail !== detail)) facing = undefined;
   const dither = P("blend") === 1;
   const smooth = P("blend") === 2;
-  const tint = P("tint") === 1;
-  const color = hexToPacked(z.color) & 0xffffff;
+  const tint = P("tint") > 0;
+  let color = hexToPacked(z.color) & 0xffffff;
   const opacity = P("opacity");
+  // What the light leaves dark leans toward a colour of its own: all the way
+  // at the darkest the mode goes. Cast shadows take the zone's.
+  const cast = z.behaviour === "shadows";
+  const dusk = cast ? (tint ? opacity : 0) : P("shadowTint") * 0.65;
+  const darkest = Math.max(1, P(cast ? "steps" : "darkness"));
+  const duskColour = cast ? hexToPacked(z.color) : slotColour(z, "shadow") ?? hexToPacked(NIGHT);
+  const dim = (v: number, n: number) => (dusk > 0 && n < 0 ? mixColour(v, duskColour, dusk * Math.min(1, -n / darkest)) : v);
   const { w } = img;
   let nx = 0, ny = 0, nz = 1;
   // A frame steps the same few colours over and over: each colour's step
@@ -167,7 +172,8 @@ export function shader(img: PixelImage, z: Zone, lit: Lit, out: Uint32Array, mat
     if (v < 0) v = row[n + 32] = step(c, n);
     return v;
   };
-  const tints = new Map<number, Float64Array>();
+  let tints = new Map<number, Float64Array>();
+  const tintsBy = new Map<number, Map<number, Float64Array>>();
   let tintC = NaN, tintRow: Float64Array = new Float64Array(0);
   /** `v` screened with the light colour at alpha `a` (0..255). */
   const tintOf = (v: number, a: number) => {
@@ -205,20 +211,28 @@ export function shader(img: PixelImage, z: Zone, lit: Lit, out: Uint32Array, mat
       nx = faces[i]; ny = faces[i + 1]; nz = faces[i + 2];
     },
     dot: (lx: number, ly: number, lz: number) => nx * lx + ny * ly + nz * lz,
+    /** Lights with another colour than the zone's from here on. */
+    colour(c: number) {
+      if (c === color) return;
+      tintsBy.set(color, tints);
+      color = c;
+      tints = tintsBy.get(c) ?? new Map<number, Float64Array>();
+      tintC = NaN;
+    },
     /** Light pixel p by `level` palette steps (negative darkens); `glow` 0..1 is how much light colour it takes. */
     apply(p: number, level: number, glow: number) {
       const c = out[p];
       const a = A(c);
       if (a === 0) return;
       if (smooth) {
-        let v = level === 0 ? c : shift(lit, c, level);
+        let v = level === 0 ? c : dim(shift(lit, c, level), level);
         if (tint && glow > 0) v = tintOf(v, Math.round(255 * opacity * Math.min(1, glow)));
         out[p] = ((a << 24) | (v & 0xffffff)) >>> 0;
         return;
       }
       const x = p % w;
       const n = dither ? Math.floor(level + BAYER[((p - x) / w % 4) * 4 + (x % 4)]) : Math.round(level);
-      let v = n === 0 ? c : stepOf(c, n);
+      let v = n === 0 ? c : dim(stepOf(c, n), n);
       if (tint && glow > 0) {
         const g = dither ? Math.floor(glow * 3 + BAYER[((p - x) / w % 4) * 4 + (x % 4)]) / 3 : Math.round(glow * 3) / 3;
         if (g > 0) v = tintOf(v, Math.round(255 * opacity * Math.min(1, g)));
@@ -349,8 +363,10 @@ function relightField(img: PixelImage, z: Zone, ph: number, lag: Float32Array | 
   // pixel from the same direction every frame: that part is kept.
   let geo: RelightGeo | null = null;
   const still = P("motion") !== 1;
+  const hard = P("edge") === 1;
   return {
-    on: range > 0,
+    // A picked colour lights the scene even with nothing stepping.
+    on: range > 0 || P("tint") === 1,
     get level() { return level; },
     get glow() { return glow; },
     /** Sets level and glow for pixel p. `facing` turns the pixel's own facing toward a direction (`face` first); null = flat, facing the viewer. */
@@ -374,7 +390,8 @@ function relightField(img: PixelImage, z: Zone, ph: number, lag: Float32Array | 
       // A flickering flame also shrinks a little.
       let f = clamp(1 - flat / (reach * (0.8 + 0.2 * k)), 0, 1);
       f = f * f * (3 - 2 * f);
-      const light = f0 * f * k;
+      // Hard: one even pool, the art's shape only touching it, and the dark right outside.
+      const light = hard ? (f > 0 ? (0.7 + 0.3 * f0) * k : 0) : f0 * f * k;
       level = -dark + range * light;
       // The light colour only where the lamp actually brightens.
       glow = bright > 0 ? (range * light - dark) / bright : light * light;
@@ -427,11 +444,15 @@ export const FADE_STEPS = 4;
  */
 export function renderRelightClipped(
   img: PixelImage,
-  lamps: { z: Zone; lit: Lit; lag: Float32Array | null; ph: number; keep?: ((p: number) => number) | null }[],
+  lamps: {
+    z: Zone; lit: Lit; lag: Float32Array | null; ph: number; keep?: ((p: number) => number) | null;
+    /** The zone's own Opacity and Blend: what a pixel ends up as, from what it was and what the lamp made it. */
+    mix?: ((was: number, now: number, p: number) => number) | null;
+  }[],
   drawn: Int32Array, out: Uint32Array,
 ) {
   const on = lamps
-    .map((l) => ({ field: relightField(img, l.z, l.ph, l.lag), sh: shader(img, l.z, l.lit, out, true), keep: l.keep }))
+    .map((l) => ({ field: relightField(img, l.z, l.ph, l.lag), sh: shader(img, l.z, l.lit, out, true), keep: l.keep, mix: l.mix }))
     .filter((l) => l.field.on);
   if (on.length === 0) return;
   const steps = on.some((l) => l.keep) ? FADE_STEPS : 1;
@@ -454,6 +475,7 @@ export function renderRelightClipped(
     if (!first) continue;
     if (steps === 1 || winners.every((l) => l === first)) {
       first.sh.apply(p, first.field.level, first.field.glow);
+      if (first.mix) out[p] = first.mix(original, out[p], p);
       continue;
     }
     let r = 0, g = 0, b = 0, colour = original;
@@ -462,6 +484,7 @@ export function renderRelightClipped(
       if (l !== previous) {
         out[p] = original;
         if (l) l.sh.apply(p, l.field.level, l.field.glow);
+        if (l?.mix) out[p] = l.mix(original, out[p], p);
         colour = out[p];
         previous = l;
       }

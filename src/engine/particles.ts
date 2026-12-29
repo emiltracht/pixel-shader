@@ -1,6 +1,6 @@
 import { getBehaviour, param } from "./behaviours";
 import type { CompiledZone } from "./compile";
-import { compileEmitter, renderEmitter, type EmitterArt } from "./emitter";
+import { compileEmitter, cutouts, renderEmitter, ringAround, type EmitterArt } from "./emitter";
 import type { PixelImage, Zone } from "./types";
 import { TAU, blend, clamp, cycles, hash, hexToPacked, rng } from "./util";
 import { amountGate, plug, type Place } from "./sockets";
@@ -71,10 +71,12 @@ export function renderParticles(img: PixelImage, z: Zone, c: CompiledZone, pt: P
   const { x0, y0, x1, y1 } = c.bbox;
   const H = y1 - y0 + 1;
 
-  const plot = (x: number, y: number, a: number) => {
+  const own = shape === 3 ? cutouts(z) : [];
+
+  const plot = (x: number, y: number, a: number, col = color) => {
     if (x < 0 || y < 0 || x >= w || y >= h || a <= 0) return;
     const i = y * w + x;
-    out[i] = blend(out[i], color, a);
+    out[i] = blend(out[i], col, a);
   };
 
   // Amount socket (sockets.ts): how many show at each moment of the loop.
@@ -121,6 +123,13 @@ export function renderParticles(img: PixelImage, z: Zone, c: CompiledZone, pt: P
     if (a <= 0) continue;
 
     const g = glow * a * 0.45;
+    if (own.length) {
+      // A picked shape: whole, in its own colours, the light around it too.
+      const cut = own[Math.floor(hash(i, z.seed, 98) * own.length)];
+      if (g > 0.02) for (const [dx, dy] of ringAround(cut.cells)) plot(X + dx, Y + dy, g, cut.core);
+      for (let j = 0; j < cut.cells.length; j++) plot(X + cut.cells[j][0], Y + cut.cells[j][1], a, cut.colours[j]);
+      continue;
+    }
     if (g > 0.02) {
       const ring = shape === 1
         ? [[-1, 0], [-1, 1], [2, 0], [2, 1], [0, -1], [1, -1], [0, 2], [1, 2]]

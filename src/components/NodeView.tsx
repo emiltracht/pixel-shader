@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef } from "react";
 import { create } from "zustand";
 import { envFor, nodeFn, type Place } from "../engine/sockets";
-import { compiledFor, sceneSockets, useCompileTick } from "../runtime";
+import { compiledZones, sceneSockets, useCompileTick } from "../runtime";
 import { playhead, useStore } from "../store";
 import { CloseIcon } from "../ui/icons";
 import { Tip } from "../ui/primitives";
@@ -47,7 +47,7 @@ export function NodeView({ zoom }: { zoom: number }) {
     window.addEventListener("keydown", key, true);
     return () => window.removeEventListener("keydown", key, true);
   }, [view]);
-  const compiled = zone && image ? compiledFor(useStore.getState() as Parameters<typeof compiledFor>[0], labelsVersion).get(zone.id) ?? null : null;
+  const compiled = zone && image ? compiledZones(useStore.getState(), labelsVersion).get(zone.id) ?? null : null;
   // The same function while nothing it reads changes, so a still map isn't redrawn every frame.
   const signals = useStore((s) => s.settings.signals);
   // The scene's loop length and frames as they are now (spans and Hold read them).

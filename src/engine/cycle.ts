@@ -35,10 +35,13 @@ export function renderCycle(
   /** Wave: per image pixel, how many cycles later the colours get there. */
   lag: Float32Array | null = null,
 ) {
-  const R = c.ramp.length;
-  if (R < 2) return;
   const def = getBehaviour("cycle");
   const P = (id: string) => param(z.params, def, id);
+  // The colours taking part: all of them, or the brightest or darkest few.
+  const pick = P("pick"), all = c.ramp.length;
+  const R = pick === 0 ? all : Math.min(all, Math.max(2, Math.round(all * P("share"))));
+  const first = pick === 1 ? all - R : 0;
+  if (R < 2) return;
   const pong = P("ramp") === 1;
   // Steps in one full pass: up and back down for ping-pong.
   const period = pong ? 2 * R - 2 : R;
@@ -54,8 +57,10 @@ export function renderCycle(
   const { w } = img;
   for (let i = 0; i < px.length; i++) {
     const p = px[i];
+    const own = c.rank[i] - first;
+    if (own < 0 || own >= R) continue;
     // Colours flow toward the direction: further along is further behind.
-    let k = c.rank[i] + (lag ? stepAt(lag[p]) : step0);
+    let k = own + (lag ? stepAt(lag[p]) : step0);
     if (band > 0) {
       const x = p % w;
       k -= Math.floor((x * dx + ((p - x) / w) * dy) / band);
@@ -63,7 +68,7 @@ export function renderCycle(
     k %= period;
     if (k < 0) k += period;
     if (pong && k >= R) k = period - k;
-    out[p] = c.ramp[k];
+    out[p] = c.ramp[first + k];
   }
 }
 

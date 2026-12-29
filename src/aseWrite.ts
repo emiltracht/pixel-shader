@@ -2,7 +2,7 @@ import { BLEND_MODES, type BlendMode } from "./engine/blend";
 import { frameCount } from "./engine/types";
 import { frameStarts } from "./artFrames";
 import { hasMotion, indexLayers, isGroup, isPlain, mergedParent, opacityOf, type LayerInfo } from "./layers";
-import { exportFrames, insideOf, lightScene, moves, type LayerLike } from "./runtime";
+import { belowOf, exportFrames, insideOf, lightScene, moves, type LayerLike } from "./runtime";
 import type { Doc } from "./store";
 
 /**
@@ -100,7 +100,7 @@ export function docToAse(doc: Doc, labelsVersion: number): AseOut {
     const got = dataOf(l.id);
     const inside = insideOf(doc, labelsVersion, l);
     if (!got || !(hasMotion(got.d) || inside?.some(moves))) return null;
-    const loop = exportFrames(got.d, got.version, doc.settings, isPlain(l), scene, doc.art?.cels[l.id], inside);
+    const loop = exportFrames(got.d, got.version, doc.settings, isPlain(l), scene, doc.art?.cels[l.id], inside, { info: l, below: belowOf(doc, labelsVersion, l) });
     return { art: pick(loop.art), fx: loop.fx && pick(loop.fx) };
   };
   const walk = (parent: string | undefined, level: number) => {

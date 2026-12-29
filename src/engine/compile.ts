@@ -153,7 +153,7 @@ export function compileKey(zone: Zone, labelsVersion: number, riders: number[] =
       : zone.behaviour === "grass" || zone.behaviour === "hanging"
         ? String(param(zone.params, def, "stiffness"))
         : zone.behaviour === "stars" || zone.behaviour === "rain" || zone.behaviour === "snow"
-          ? `${zone.color}|${JSON.stringify(zone.stamps ?? [])}|${paintedTree(zone) ? treeKey(zone.tree!) : ""}` // built-in shapes use the colour
+          ? `${zone.color}|${JSON.stringify(zone.colors ?? {})}|${JSON.stringify(zone.stamps ?? [])}|${paintedTree(zone) ? treeKey(zone.tree!) : ""}` // built-in shapes use the colour
           : zone.behaviour === "falling" || zone.behaviour === "drip" || zone.behaviour === "wind"
             ? paintedTree(zone) ? treeKey(zone.tree!) : ""
           : zone.behaviour === "boil"
@@ -223,10 +223,10 @@ export function compileZone(
     const shape = sliceShape();
     return shape ? splitPieces(img, pixels, P("pieceSize"), zone.seed, shape) : splitPiecesClassic(img, pixels, P("pieceSize"), zone.seed);
   };
-  // Grass, Each blade: every blade found whole, root to tip (Manual split
+  // Grass and hanging, Each blade: every blade found whole, root to tip (Manual split
   // keeps the artist's pieces).
-  const blades: Blades | null = zone.behaviour === "grass" && P("blades") === 2 && P("split") === 0
-    ? detectBlades(img, pixels, false)
+  const blades: Blades | null = (zone.behaviour === "grass" || zone.behaviour === "hanging") && P("blades") === 2 && P("split") === 0
+    ? detectBlades(img, pixels, zone.behaviour === "hanging")
     : null;
   // Grass: as long as a blade, as wide as a tuft.
   const strand = zone.behaviour === "grass"

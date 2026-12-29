@@ -4,8 +4,8 @@ import { singleLayer, type Doc, type LayerData, type LayerInfo, type TabState } 
 import type { Key, Zone } from "./engine/types";
 import { EASES, sortKeys } from "./engine/keys";
 import { MAX_LAYER_PIXELS, MAX_PIXELS, blobToPixels, canvasToBlob, pixelsToCanvas } from "./io";
-import { BEHAVIOURS } from "./engine/behaviours";
-import { SPEED_REF } from "./engine/util";
+import { BEHAVIOURS, EFFECTS } from "./engine/behaviours";
+import { COLOUR_SLOTS, SPEED_REF } from "./engine/util";
 import { packFx, splitFx, type FxMaps } from "./fx";
 import { sanitizeGraph, sanitizeSignals } from "./engine/sockets";
 import { MAX_ART_FRAMES, fitLoop, type ArtFrames } from "./artFrames";
@@ -29,6 +29,7 @@ export function sanitize(zones: unknown, labels: Uint8Array, fx: FxMaps, from: U
     seed: Number.isFinite(z.seed) ? z.seed : 1,
     params: boundParams(z.behaviour, rescaleSpeeds(z.behaviour, newDefaults(z.behaviour, typeof z.params === "object" && z.params ? z.params : {}, from.defaults), from.speed)),
     color: typeof z.color === "string" && /^#[0-9a-f]{6}$/i.test(z.color) ? z.color : "#fff3a8",
+    colors: sanitizeColours(z.colors),
     stamps: sanitizeStamps(z.stamps),
     tree: Array.isArray(z.tree) ? z.tree.filter((p) => Number.isInteger(p) && p >= 0) : undefined,
     on: Number.isInteger(z.on) ? z.on : undefined,
@@ -150,6 +151,8 @@ export const DEFAULT_CHANGES: { behaviour: string; param: string; from: number; 
   // 8: Particles come out of the whole Area by default (2026-11-24). Not moved:
   // where they come out is a choice, and a Point emitter turned Area is a different picture.
   [],
+  // 9: more ways to style each mode (2026-12-29); see ADDED_PARAMS for what older files keep.
+  [{ behaviour: "shadows", param: "blend", from: 0, to: 1 }],
 ];
 export const DEFAULTS_REV = DEFAULT_CHANGES.length;
 
@@ -168,6 +171,9 @@ export const ADDED_PARAMS: { since: number; behaviour: string; param: string; ol
   { since: 6, behaviour: "rays", param: "motes", old: 0 },
   // Particles: older zones are fireflies (Emitter is new).
   { since: 7, behaviour: "particles", param: "style", old: 0 },
+  // Effects on an empty layer kept to it, and a picked colour was drawn flat.
+  ...[...EFFECTS].map((behaviour) => ({ since: 9, behaviour: behaviour as string, param: "beneath", old: 0 })),
+  ...["rain", "snow", "falling", "drip"].map((behaviour) => ({ since: 9, behaviour, param: "shaded", old: 0 })),
 ];
 
 /** How to bring a saved file's zones up to date. */
@@ -221,6 +227,17 @@ function rescaleSpeeds(behaviour: string, params: Record<string, number>, factor
   // Defaults count too: a zone saved without a speed played at the default.
   for (const p of PER_LOOP.get(behaviour) ?? []) out[p.id] = (Number.isFinite(out[p.id]) ? out[p.id] : p.default) * factor;
   return out;
+}
+
+/** A zone's extra colours: the ones known, as whole hex colours. */
+function sanitizeColours(colors: unknown): Zone["colors"] {
+  if (!colors || typeof colors !== "object") return undefined;
+  const out: Record<string, string> = {};
+  for (const id of COLOUR_SLOTS) {
+    const c = (colors as Record<string, unknown>)[id];
+    if (typeof c === "string" && /^#[0-9a-f]{6}$/i.test(c)) out[id] = c;
+  }
+  return Object.keys(out).length ? out : undefined;
 }
 
 /** Picked star shapes: small, and at most as many as the picker keeps. */

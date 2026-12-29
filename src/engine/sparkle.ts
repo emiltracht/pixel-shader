@@ -56,7 +56,8 @@ export function renderSparkle(
   const count = Math.max(1, Math.round(P("count")));
   const size = Math.max(1, Math.round(P("size")));
   const life = Math.min(1, Math.max(0.05, P("life")));
-  const rays = P("rays") === 1;
+  const shape = P("shape");
+  const rays = P("rays") === 1 && shape === 0;
   const soft = P("edges") === 1;
   const brighten = P("light") === 1;
   const color = hexToPacked(z.color);
@@ -114,6 +115,24 @@ export function renderSparkle(
     const arm = Math.round(tri * size);
     const x = p % w, y = (p - x) / w;
     plot(x, y, 1);
+    if (shape === 1 || shape === 3) {
+      // Diamond and Dot: filled, their outermost ring soft.
+      for (let dy = -arm; dy <= arm; dy++) for (let dx = -arm; dx <= arm; dx++) {
+        const d = shape === 1 ? Math.abs(dx) + Math.abs(dy) : Math.round(Math.hypot(dx, dy) - 0.1);
+        if (d > 0 && d <= arm) plot(x + dx, y + dy, soft && d === arm && arm > 1 ? 0.5 : 1);
+      }
+      continue;
+    }
+    if (shape === 2) {
+      for (let a = 1; a <= arm; a++) {
+        const level = soft && a === arm && arm > 1 ? 0.5 : 1;
+        plot(x + a, y + a, level);
+        plot(x - a, y + a, level);
+        plot(x + a, y - a, level);
+        plot(x - a, y - a, level);
+      }
+      continue;
+    }
     for (let a = 1; a <= arm; a++) {
       const level = soft && a === arm && arm > 1 ? 0.5 : 1;
       plot(x + a, y, level);

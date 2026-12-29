@@ -1,7 +1,7 @@
 import type { CompiledZone } from "./compile";
 import { getBehaviour, param } from "./behaviours";
 import type { PixelImage, Zone } from "./types";
-import { A, B, G as Gc, R, TAU, blend, pack, clamp, colorDist, cycles, hash, hexToPacked, loopScale, luma, SPEED_REF, snap } from "./util";
+import { A, B, G as Gc, R, TAU, blend, pack, clamp, colorDist, cycles, darkerShade, hash, hexToPacked, loopScale, luma, pickedShapes, slotColour, SPEED_REF, snap } from "./util";
 import { amountGate } from "./sockets";
 import type { Mode } from "./modes";
 import { effectLag } from "./wave";
@@ -192,8 +192,16 @@ export function renderFalling(
   const { x0, y0, x1, y1 } = bbox;
   const above = P("source") === 1 || f.spots.length === 0;
   const colours = f.spots.length === 0 ? 1 : P("colours");
-  const pickedMain = hexToPacked(z.color);
-  const pickedShade = f.darker.get(pickedMain) ?? pickedMain;
+  // Picked: one colour, or each leaf one of a few.
+  const pickedMain = [hexToPacked(z.color)];
+  for (const slot of ["c2", "c3", "c4"]) {
+    const c = slotColour(z, slot);
+    if (c !== null) pickedMain.push(c);
+  }
+  const shaded = P("shaded") === 1;
+  const pickedShade = pickedMain.map((c) => (shaded ? darkerShade(c) : f.darker.get(c) ?? c));
+  const stamps = P("shape") === 3 ? pickedShapes(z) : [];
+  const kind = P("shape");
   const v = Math.max(0.5, P("fall"));
   const vari = P("variation");
   const flutter = P("flutter");
@@ -290,8 +298,9 @@ export function renderFalling(
     const pale = back * depth * 0.75;
     const speed = v * (1 + vari * (r(2) - 0.5) * 0.8) * speedK;
     // Length and thickness: some leaves smaller.
-    const len = Math.max(1, leafSize * (1 - vari * 0.45 * r(4)) * sizeK);
-    const thick = Math.max(1, len * width);
+    const stamp = stamps.length ? stamps[Math.floor(r(18) * stamps.length)] : null;
+    const len = stamp ? Math.max(stamp.w, stamp.h) : Math.max(1, leafSize * (1 - vari * 0.45 * r(4)) * sizeK);
+    const thick = kind === 2 ? len : Math.max(1, len * (kind === 1 ? Math.min(1, width * 1.7) : width));
     const amp = flutter * (1 - vari * 0.5 + vari * r(5)) * sizeK;
     const swing = 0.45 + 0.35 * r(6);
     // Tumbling: turning in the picture, and flipping over edge-on.
@@ -319,8 +328,9 @@ export function renderFalling(
     const need = exit(sx, sy, 4 + amp + len + (loops ? 2 * R : 0) + lift * speed * ga * T / TAU * 2);
     const D = need / (speed * (1 - ga)) + LOOP_SLOW * ds;
     const aS = loops ? (0.15 + 0.5 * r(9)) * Math.max(0, D - ds) : 0;
-    const main = paler(colours === 1 ? pickedMain : colours === 2 ? f.dark : f.main[spot], pale);
-    const shade = paler(colours === 1 ? pickedShade : colours === 2 ? f.darkShade : f.shade[spot], pale);
+    const one = Math.floor(r(19) * pickedMain.length);
+    const main = paler(colours === 1 ? pickedMain[one] : colours === 2 ? f.dark : f.main[spot], pale);
+    const shade = paler(colours === 1 ? pickedShade[one] : colours === 2 ? f.darkShade : f.shade[spot], pale);
     const alpha = 1 - back * seeThrough * 0.8;
     // With the wave, leaves let go in a sweep instead of at random moments.
     const lagAt = lag ? lag[clamp(sy, 0, h - 1) * w + clamp(sx, 0, w - 1)] : 0;
@@ -368,6 +378,19 @@ export function renderFalling(
       const L = Math.max(1, len * grow);
       const half = Math.max(0.5, (thick * grow / 2) * Math.max(0.35, Math.abs(face)));
       const col = face < 0 ? shade : main;
+      if (stamp) {
+        // Picked shapes turn in quarter turns and flip over, so their pixels stay as drawn.
+        const q = ((Math.round(angle / (Math.PI / 2)) % 4) + 4) % 4;
+        const W = q % 2 ? stamp.h : stamp.w, H = q % 2 ? stamp.w : stamp.h;
+        for (let v = 0; v < H; v++) for (let u = 0; u < W; u++) {
+          let sx = q === 0 ? u : q === 1 ? v : q === 2 ? stamp.w - 1 - u : stamp.w - 1 - v;
+          const sy = q === 0 ? v : q === 1 ? stamp.h - 1 - u : q === 2 ? stamp.h - 1 - v : u;
+          if (face < 0) sx = stamp.w - 1 - sx;
+          const c = stamp.data[sy * stamp.w + sx] >>> 0;
+          if (A(c)) plot(X + u - Math.floor((W - 1) / 2), Y + v - Math.floor((H - 1) / 2), paler((c | 0xff000000) >>> 0, pale), alpha * (A(c) / 255));
+        }
+        continue;
+      }
       if (L < 1.5) { plot(X, Y, col, alpha); continue; }
       // A pointed blade at one of ANGLES turns, sampled at pixel centres.
       const q = Math.round((angle / Math.PI) * ANGLES) / ANGLES * Math.PI;
@@ -380,7 +403,10 @@ export function renderFalling(
         if (Math.abs(u) > hl) continue;
         // Wider toward the stem end, pointed at the tip.
         const e = u / hl;
-        const prof = Math.sqrt(Math.max(0, 1 - e * e)) * (1 - 0.25 * e);
+        // (Petal: from a point at the stem to a round end. Round: a disc.)
+        const g = (e + 1) / 2;
+        const prof = kind === 1 ? 1.2 * Math.pow(g, 0.7) * Math.sqrt(Math.max(0, 1 - Math.pow(g, 8)))
+          : Math.sqrt(Math.max(0, 1 - e * e)) * (kind === 2 ? 1 : 1 - 0.25 * e);
         if (Math.abs(vv) <= Math.max(0.5, half * prof)) plot(X + dx, Y + dy, col, alpha);
       }
     }
