@@ -1,6 +1,7 @@
 import { pathToFileURL } from "node:url";
 import { groupedChecks } from "./test-checks";
 import { BEHAVIOURS } from "../src/engine/behaviours";
+import { compileLit } from "../src/engine/light";
 import { cycles, pack } from "../src/engine/util";
 import { LOW, guessBits, modelInput, patchesOf, scaleOf, selectionOf } from "../src/aiSegment";
 import { cloneFx, packFx, splitFx } from "../src/fx";
@@ -234,6 +235,16 @@ export async function run() {
       "loop cycle counts round to whole cycles with at least one");
     check(cycles(4, 1) === 1 && cycles(4, 2) === 2 && cycles(4, 8) === 8, "cycle count scales with loop length");
     report("loop cycles are whole and scale with duration");
+  }
+
+  {
+    // Two greys equally close to both the lighter and the darker one: the first in the art is the step.
+    const g = (v: number, a = 255) => pack(v, v, v, a);
+    const art = [g(200), g(90, 254), g(90), g(20)];
+    const { brighter, darker } = compileLit({ w: 4, h: 1, data: Uint32Array.from(art) }, Int32Array.of(0, 1, 2, 3));
+    check(darker.get(art[0]) === art[1] && brighter.get(art[3]) === art[1] && brighter.get(art[2]) === art[0] && darker.get(art[1]) === art[3],
+      "light: equally close colours step to the first one in the art");
+    report("light steps to the closest shade");
   }
   {
     // Shaped like `tailscale serve status --json` on the Pi.
