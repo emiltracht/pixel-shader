@@ -88,6 +88,11 @@ you painted on those copies, the extension notices when you run the command
 and offers to copy the changes into your own layers first, since that's
 where the app reads the art.
 
+**Files from newer versions.** An animation made with a newer version of Pixel
+Shader can have modes this one doesn't know, and writing it would lose them.
+The window doesn't open such a sprite: update the extension, or use the
+browser. The app doesn't take it either until it's updated or reloaded.
+
 **Animating part of the sprite in the app.** Select pixels in Aseprite (marquee,
 lasso, magic wand…) before running the command, and only those pixels
 animate: everything outside the selection stays exactly as drawn in every
