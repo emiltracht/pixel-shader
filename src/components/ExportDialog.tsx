@@ -19,7 +19,7 @@ type Kind = ExportKind | "aseprite" | "project";
 const KINDS: { id: Kind; title: string; body: string }[] = [
   { id: "gif", title: "Animated GIF", body: "Loops forever, in the art's colours plus any you picked" },
   { id: "sheet", title: "Sprite sheet", body: "One PNG with every frame, for game engines" },
-  { id: "aseprite", title: "Aseprite file", body: "Every layer animated on its own, source art kept" },
+  { id: "aseprite", title: "Aseprite file", body: "Every layer animated on its own, source art and zones kept" },
   { id: "zip", title: "PNG frames", body: "ZIP of numbered frames. Drop them into Aseprite" },
   { id: "project", title: "Project file", body: "Image, zones and settings to continue later" },
 ];

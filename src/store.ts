@@ -397,6 +397,7 @@ function buildLayers(list: LayerSource[], parent?: string) {
       ? { id: ids[i], name: l.name, visible: l.visible, kind: "group", collapsed: !!l.collapsed }
       : { id: ids[i], name: l.name, visible: l.visible, blend: l.blend ?? "normal" };
     if (p) info.parent = p;
+    if (!isGroup(info) && l.opacity !== undefined && l.opacity < 255) info.opacity = l.opacity;
     if (!isGroup(info)) data[info.id] = blankData(l.image!);
     return info;
   });

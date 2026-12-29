@@ -589,6 +589,19 @@ part("layers", function()
   spr:close()
 end)
 
+part("a file the app exported", function()
+  local spr = app.open(EXPORTED)
+  app.sprite = spr
+  local d = open()
+  settle()
+  shot(d, "exported")
+  local zones = {}
+  for _, i in ipairs(d.widgets.view.items()) do if (i.name or ""):find("^zone ") then zones[#zones + 1] = i.name end end
+  check("it opens with its zones", #zones == 7, table.concat(zones, ", "))
+  d.close()
+  spr:close()
+end)
+
 part("every mode's settings", function()
   local spr = scene()
   spr.selection = Selection(Rectangle(8, 8, 90, 70))

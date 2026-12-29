@@ -1,4 +1,4 @@
-import { BLEND_MODES } from "../engine/blend";
+import { BLEND_MODES, isBlendMode, type BlendMode } from "../engine/blend";
 import type { PixelImage, Zone } from "../engine/types";
 import { frameCount } from "../engine/types";
 import { flattenGroup, hasMotion, indexLayers, isGroup, isInside, mergedParent, orderTree, type LayerInfo } from "../layers";
@@ -48,6 +48,11 @@ export interface SpriteLayer {
    * extension 0.6.0 on): its cel on every frame, like the one above.
    */
   frames?: SpriteCel[];
+  /**
+   * How the app itself mixes it, apart from its pixels (a file the app
+   * exported, opened from disk; the extension never sends this).
+   */
+  mix?: { blend: BlendMode; opacity: number };
 }
 
 /** A cel as the extension sends it (no pixels: nothing on that frame). */
@@ -174,7 +179,7 @@ const fromSprite = (id: string) => /^a[0-9a-f]+$/.test(id);
  * The uid of every layer: the sprite's own, and for layers and groups made
  * in the app one drawn from their id, so it stays the same export after export.
  */
-function uidsOf(layers: LayerInfo[]) {
+export function uidsOf(layers: LayerInfo[]) {
   const out = new Map<string, string>();
   for (const l of layers) if (fromSprite(l.id)) out.set(l.id, uidOf(l.id));
   const taken = new Set(out.values());
@@ -238,7 +243,7 @@ function restoreGroups(infos: LayerInfo[], tree: TreeEntry[]): LayerInfo[] {
 /** Cel pixels and where they were, per layer id, for the next export. */
 export type CelInfo = Map<string, { x: number; y: number; hash: number }>;
 
-function fnv(img: PixelImage) {
+export function celHash(img: PixelImage) {
   let h = 0x811c9dc5 ^ img.w ^ (img.h << 16);
   const d = img.data;
   for (let i = 0; i < d.length; i++) h = Math.imul(h ^ d[i], 0x01000193);
@@ -307,6 +312,10 @@ export function spriteToDoc(head: SpriteHeader, blobs: Uint8Array[]): { doc: Doc
       ? { id, name: l.name, visible: l.visible, kind: "group", collapsed: l.collapsed }
       : { id, name: l.name, visible: l.visible, blend: BLEND_MODES[l.blend]?.id ?? "normal" };
     if (l.parent) info.parent = layerId(l.parent);
+    if (l.mix) {
+      info.blend = l.mix.blend;
+      if (l.mix.opacity < 255) info.opacity = l.mix.opacity;
+    }
     infos.push(info);
     if (l.group) continue;
     /** A cel on a full canvas, with layer and cel opacity baked in. */
@@ -334,7 +343,7 @@ export function spriteToDoc(head: SpriteHeader, blobs: Uint8Array[]): { doc: Doc
       return { data, cel };
     };
     const first = place({ ...l, celOpacity: l.celOpacity });
-    if (first.cel) cels.set(id, { x: l.x, y: l.y, hash: fnv(first.cel) });
+    if (first.cel) cels.set(id, { x: l.x, y: l.y, hash: celHash(first.cel) });
     const image = { w, h, data: first.data };
     images.set(id, image);
     if (!tooMany && Array.isArray(l.frames) && Array.isArray(head.durations) && l.frames.length === head.durations.length) {
@@ -392,8 +401,11 @@ export function spriteToDoc(head: SpriteHeader, blobs: Uint8Array[]): { doc: Doc
   for (const info of all) if (isGroup(info) && saved.get(info.id)?.merged && !hasHand(info)) info.merged = true;
   if ((pictures + all.filter((i) => isGroup(i) && i.merged).length) * n > MAX_LAYER_PIXELS) throw new Error("too many layers at this canvas size");
   const layers = orderTree(all);
+  // A group no longer animated as one keeps its zones, for when it is again (as long as there's room).
+  const holding = layers.filter((g) => isGroup(g) && !g.merged && !!saved.get(g.id)?.zones.length);
+  const room = (pictures + layers.filter((g) => isGroup(g) && (g.merged || holding.includes(g))).length) * n <= MAX_LAYER_PIXELS;
   for (const g of layers) {
-    if (isGroup(g) && g.merged) images.set(g.id, { w, h, data: flattenGroup(layers, g, (id) => images.get(id), n) });
+    if (isGroup(g) && (g.merged || (room && holding.includes(g)))) images.set(g.id, { w, h, data: flattenGroup(g.merged ? layers : layers.map((l) => (l === g ? { ...l, merged: true } : l)), g, (id) => images.get(id), n) });
   }
 
   let moved = 0;
@@ -478,7 +490,12 @@ function allData(doc: Doc): Map<string, LayerData> {
   return out;
 }
 
-export function docToProject(doc: Doc, cels: CelInfo): string {
+/**
+ * The document's animation, for `spriteToDoc` to bring back. `whole`: the
+ * file it goes in has every layer and group itself (see docToAse), so there's
+ * no tree to put back.
+ */
+export function docToProject(doc: Doc, cels: CelInfo, whole = false): string {
   const img = doc.image!;
   const uids = uidsOf(doc.layers);
   const project: BridgeProject = {
@@ -489,7 +506,7 @@ export function docToProject(doc: Doc, cels: CelInfo): string {
     settings: storedSettings(doc.settings),
     active: uids.get(doc.activeLayer)!,
     layers: [],
-    tree: treeOf(doc.layers, uids),
+    ...(whole ? {} : { tree: treeOf(doc.layers, uids) }),
   };
   const by = new Map(doc.layers.map((l) => [l.id, l]));
   for (const [id, d] of allData(doc)) {
@@ -662,10 +679,10 @@ function resultOf<T>(
 }
 
 /**
- * An .aseprite file the extension animated and saved, opened straight from
- * disk: its source layers and the animation saved on the Source group come
- * back as they would through the extension. Null when the file has no saved
- * animation (or layers without the extension's ids): open it as plain layers.
+ * An .aseprite file the extension animated and saved, or the app exported
+ * (docToAse), opened straight from disk: its source layers and the animation
+ * saved on the Source group come back as they would through the extension.
+ * Null when the file has no saved animation: open it as plain layers.
  */
 export function aseToDoc(name: string, ase: AseFile): { doc: Doc; notes: string[] } | null {
   const KEY = "pixel-shader";
@@ -680,6 +697,10 @@ export function aseToDoc(name: string, ase: AseFile): { doc: Doc; notes: string[
     }
     return false;
   };
+  // A long project is saved in parts ("project", "project2"…): Aseprite's text properties hold 64 KB.
+  const saved = [prop(source).project as string];
+  for (let k = 2; typeof prop(source)[`project${k}`] === "string"; k++) saved.push(prop(source)[`project${k}`] as string);
+  const project = saved.join("");
   const kids = new Map<number, number[]>();
   ase.layers.forEach((l, i) => {
     if (i === source || generated(i)) return;
@@ -694,14 +715,16 @@ export function aseToDoc(name: string, ase: AseFile): { doc: Doc; notes: string[
   // Bottom first, each group after its contents, as the extension sends them.
   // A layer added since the last export has no id, a duplicated one its original's:
   // each gets a new one, as the extension gives them (they have no saved zones).
+  // A new id is never one in use, nor one the saved animation still names.
   const seen = new Set<string>();
+  const used = new Set(ase.layers.map((_, i) => prop(i).uid));
   let fresh = 0;
   const emit = (parent: number, parentUid: string | null): boolean => {
     for (const i of kids.get(parent) ?? []) {
       const l = ase.layers[i];
       let uid = prop(i).uid as string | undefined;
       if (typeof uid !== "string" || !/^[0-9a-f]+$/i.test(uid) || seen.has(uid)) {
-        do uid = `00${(fresh++).toString(16).padStart(14, "0")}`; while (seen.has(uid));
+        do uid = `00${(fresh++).toString(16).padStart(14, "0")}`; while (used.has(uid) || seen.has(uid) || project.includes(`"${uid}"`));
       }
       seen.add(uid);
       if (l.group && !emit(i, uid)) return false;
@@ -713,6 +736,10 @@ export function aseToDoc(name: string, ase: AseFile): { doc: Doc; notes: string[
         // Opacity is already in the pixels.
         opacity: 255, celOpacity: 255, collapsed: l.collapsed, x: 0, y: 0,
       };
+      // A group the app mixes as one layer keeps how it mixes on the side (Aseprite doesn't).
+      const own = prop(i);
+      if (l.group && typeof own.opacity === "number") d.mix = { blend: isBlendMode(own.blend) ? own.blend : "normal", opacity: own.opacity };
+      else if (l.opacity !== undefined) d.mix = { blend: l.blend, opacity: l.opacity };
       if (l.image) {
         blobs.push(new Uint8Array(l.image.data.buffer.slice(0)));
         d.pixels = blobs.length - 1;
@@ -735,11 +762,8 @@ export function aseToDoc(name: string, ase: AseFile): { doc: Doc; notes: string[
     return true;
   };
   if (!emit(-1, null) || !layers.some((l) => !l.group)) return null;
-  // A long project is saved in parts ("project", "project2"…): Aseprite's text properties hold 64 KB.
-  const saved = [prop(source).project as string];
-  for (let k = 2; typeof prop(source)[`project${k}`] === "string"; k++) saved.push(prop(source)[`project${k}`] as string);
   const head: SpriteHeader = {
-    t: "sprite", name: name.replace(/\.(ase|aseprite)$/i, ""), w, h, layers, project: saved.join(""), fxLayers: true, durations: ase.durations,
+    t: "sprite", name: name.replace(/\.(ase|aseprite)$/i, ""), w, h, layers, project, fxLayers: true, durations: ase.durations,
     ...(typeof prop(source).artFrames === "number" ? { artFrames: prop(source).artFrames as number } : {}),
   };
   const { doc, notes } = spriteToDoc(head, blobs);
