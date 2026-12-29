@@ -116,7 +116,7 @@ export function App() {
         });
         if (useStore.getState().image) useStore.getState().newTab();
         count("open", "aseprite");
-        // Animated and saved with the Aseprite extension: its zones come back too.
+        // Animated and saved here or with the Aseprite extension: its zones come back too.
         const animated = aseToDoc(name, ase);
         if (animated) {
           useStore.getState().replaceDoc(animated.doc);

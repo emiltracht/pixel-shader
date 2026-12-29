@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { makeSampleDoc } from "../src/sample";
+import { docToAse, writeAse } from "../src/aseWrite";
 import { findAseprite } from "./find-aseprite";
 
 export async function run() {
@@ -26,10 +27,12 @@ export async function run() {
       writeFileSync(join(ext, f), bytes);
     }
     writeFileSync(join(ext, "config.lua"), 'return { appUrl = "https://pixel-shader.com", relayUrl = "", version = "0.0.0" }');
-    const { w, h, data: px } = makeSampleDoc().image!;
+    const sample = makeSampleDoc();
+    const { w, h, data: px } = sample.image!;
+    writeFileSync(join(dir, "exported.aseprite"), await writeAse(docToAse(sample, 1)));
     writeFileSync(join(dir, "scene.bin"), new Uint8Array(px.buffer, px.byteOffset, px.byteLength));
     const q = (s: string) => JSON.stringify(s);
-    writeFileSync(join(dir, "run.lua"), `ROOT, EXT, DATA, OUT, SHOTS, QUICK, SCENE = ${q(process.cwd())}, ${q(ext)}, ${q(data)}, ${q(join(dir, "out.txt"))}, ${q(process.env.SHOTS ?? "")}, ${!!process.env.QUICK}, { ${q(join(dir, "scene.bin"))}, ${w}, ${h} }
+    writeFileSync(join(dir, "run.lua"), `ROOT, EXT, DATA, OUT, SHOTS, QUICK, EXPORTED, SCENE = ${q(process.cwd())}, ${q(ext)}, ${q(data)}, ${q(join(dir, "out.txt"))}, ${q(process.env.SHOTS ?? "")}, ${!!process.env.QUICK}, ${q(join(dir, "exported.aseprite"))}, { ${q(join(dir, "scene.bin"))}, ${w}, ${h} }
 dofile(ROOT .. "/scripts/lua/window-test.lua")`);
     let printed = "";
     try {

@@ -12,7 +12,7 @@ import { MAX_LAYER_PIXELS, MAX_PIXELS } from "./io";
  * - RGBA, grayscale and indexed colour modes
  * - raw, zlib-compressed and linked cels, placed at their offset and clipped
  *   to the canvas
- * - layer and cel opacity baked into the pixels
+ * - layer and cel opacity baked into the pixels (see AseLayer.opacity)
  * - layer blend modes
  * - groups, nested too, with their name, visibility and whether they are
  *   collapsed; groups with nothing in them are left out
@@ -23,6 +23,11 @@ export interface AseLayer {
   /** Its own eye; a layer in a hidden group can itself be visible. */
   visible: boolean;
   blend: BlendMode;
+  /**
+   * Set when the opacity isn't in the pixels: on layers the app exported
+   * with one, so their effects still fade with them (see docToAse).
+   */
+  opacity?: number;
   /** The picture; null on a group. */
   image: PixelImage | null;
   /**
@@ -243,6 +248,10 @@ export async function parseAse(buf: ArrayBuffer, frame = 0, allFrames = false): 
     pos = frameEnd;
   }
 
+  const ownOpacity = (L: LayerDef) => L.props?.["pixel-shader"]?.ownOpacity === true;
+  /** An animation is saved in the file: a layer with nothing drawn on it can still have some. */
+  const animated = layers.some((L) => typeof L.props?.["pixel-shader"]?.project === "string");
+
   /** A cel on a full canvas, with layer and cel opacity baked in; null if nothing shows. */
   const decode = (cel: Cel, L: LayerDef): Uint32Array | null => {
     const data = new Uint32Array(w * h);
@@ -250,7 +259,7 @@ export async function parseAse(buf: ArrayBuffer, frame = 0, allFrames = false): 
     // A linked cel shares the target's image, position and opacity.
     const ox = cel.x;
     const oy = cel.y;
-    const alphaMul = (L.opacity / 255) * (cel.opacity / 255);
+    const alphaMul = (ownOpacity(L) ? 1 : L.opacity / 255) * (cel.opacity / 255);
     let any = false;
     for (let y = 0; y < cel.h; y++) {
       const Y = oy + y;
@@ -300,13 +309,13 @@ export async function parseAse(buf: ArrayBuffer, frame = 0, allFrames = false): 
   const within: number[] = [];
   /**
    * Made by an export of Pixel Shader: what the extension marks as such, or
-   * (a file the app wrote, which has no marks) "… [ANIM]" in a Source group.
+   * (a file the app wrote before it marked them) "… [ANIM]" in an unmarked Source group.
    */
   const generated = (li: number) => {
     const path = [...within.slice(0, layers[li].level), li];
     const role = (k: number) => layers[k].props?.["pixel-shader"]?.role;
     return path.some((k) => role(k) === "anim" || role(k) === "previous")
-      || (/\[ANIM\]( \(previous\))?$/.test(layers[li].name) && path.some((k) => layers[k].type === 1 && layers[k].name === "Source"));
+      || (/\[ANIM\]( \(previous\))?$/.test(layers[li].name) && path.some((k) => layers[k].type === 1 && layers[k].name === "Source" && role(k) !== "source"));
   };
   for (let li = 0; li < layers.length; li++) {
     const L = layers[li];
@@ -334,7 +343,7 @@ export async function parseAse(buf: ArrayBuffer, frame = 0, allFrames = false): 
       }
       return decoded.get(cel)!;
     };
-    const image = pictureAt(want);
+    let image = pictureAt(want);
     let frameImages: PixelImage[] | undefined;
     if (allFrames && frames > 1 && !generated(li)) {
       const list = Array.from({ length: frames }, (_, f) => (f === 0 || resolve(f, li) ? pictureAt(f) : undefined));
@@ -344,11 +353,16 @@ export async function parseAse(buf: ArrayBuffer, frame = 0, allFrames = false): 
         frameImages = list.map((p) => p ?? blank);
       }
     }
-    if (!image && !frameImages) { empty++; continue; }
+    if (!image && !frameImages) {
+      if (!animated || typeof L.props?.["pixel-shader"]?.uid !== "string") { empty++; continue; }
+      allocated += w * h;
+      if (allocated > MAX_LAYER_PIXELS) throw new Error("the sprite has too many layers at this size");
+      image = { w, h, data: new Uint32Array(w * h) };
+    }
     out.push({
       name: L.name || `Layer ${out.length + 1}`, visible: L.visible, blend: BLEND_MODES[L.blend]?.id ?? "normal",
       image: frameImages?.[want] ?? image!, group: false, collapsed: false, parent,
-      ...(frameImages && { frames: frameImages }), ...(L.props && { props: L.props }),
+      ...(ownOpacity(L) && { opacity: L.opacity }), ...(frameImages && { frames: frameImages }), ...(L.props && { props: L.props }),
     });
   }
 

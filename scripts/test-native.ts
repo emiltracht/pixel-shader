@@ -119,6 +119,10 @@ add("editor: three layers", [
   zone("glow"), ["setLayer", "a0b"], zone("breathe"), zone("shine"), ["setLayer", "a0a"], zone("water"), zone("rain"), ["layers"], ["moving"], ["setLoop", 1, 8], ["undo"], ["redo"],
 ], { ...two(), frames: [0, 3, 6], result: true });
 
+add("editor: particles and a blended effect over another layer", [
+  ["setLoop", 1, 8], zone("leaves"), ["setLayer", "a0b"], zone("particles"), ["setParam", 1, "style", 1], ["setParam", 1, "colours", 1], zone("stars"), ["setParam", 2, "source", 1], ["setMix", 2, 200, "multiply"],
+], { ...two(), frames: [3], result: true });
+
 // Drawing on the canvas: every tool, erasing, marks and pieces, the wand, handles, keys, groups.
 const loop2: Step = ["setLoop", 2, 8];
 add("paint: brush, box, lasso, erase", [

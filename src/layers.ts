@@ -36,6 +36,8 @@ export interface LayerSource {
   name: string;
   visible: boolean;
   blend?: BlendMode;
+  /** 0–255, when it isn't in the pixels already. */
+  opacity?: number;
   /** Absent on groups. */
   image?: PixelImage | null;
   /** Its picture on every frame of the file, when it has several (`image` is one of them). */

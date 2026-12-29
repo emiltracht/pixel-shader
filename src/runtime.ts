@@ -1,18 +1,19 @@
 import { create } from "zustand";
 import { compileKey, compileZone, edgeDistance, seedEdgeDistance, type CompiledZone } from "./engine/compile";
 import type { FromWorker, ToWorker } from "./compileWorker";
+import { readsBelow as mixesBelow, setBelow } from "./engine/emitter";
 import { CARRIERS, clipBase, getBehaviour, param, soloGroup, stackBases, stackRiders } from "./engine/behaviours";
 import { renderFrame } from "./engine/render";
 import { setLightScene } from "./engine/precip";
 import type { PixelImage, Stamp, Zone } from "./engine/types";
 import { frameCount } from "./engine/types";
 import {
-  clipTo, drawFrame, drawParts, flattenStill, hasSnow, insideAt, lift as liftPixel, sceneOf, sceneSockets as socketsFor, stackLayers, stillKey,
+  clipTo, drawBelow, drawFrame, drawParts, flattenStill, hasSnow, insideAt, lift as liftPixel, sceneOf, sceneSockets as socketsFor, stackLayers, stillKey,
   type FrameLayer, type LayerPart, type FrameScene,
 } from "./composite";
 import type { FromRender, SnapshotDesc, ToRender } from "./renderWorker";
 import { fxOf } from "./fx";
-import { hasMotion, indexLayers, isGroup, isShown, mergedParent, opacityOf, type LayerIndex } from "./layers";
+import { hasMotion, indexLayers, isGroup, isInside, isShown, mergedParent, opacityOf, type LayerIndex } from "./layers";
 import { pickStamp } from "./engine/stars";
 import { effectOnly, isOverlay, type Doc, type LayerData, type LayerInfo } from "./store";
 
@@ -308,6 +309,21 @@ export const allLayers = (stack: StackLayer[]): StackLayer[] => stack.flatMap((l
  */
 export const insideOf = (doc: Doc, labelsVersion: number, group: LayerInfo) =>
   group.merged ? stackIn(doc, labelsVersion, indexLayers(doc.layers), group.id) : undefined;
+
+/**
+ * What's shown under a layer, for exports, which draw each layer on its own:
+ * its particles fade into it and its effects blend with it. Undefined when
+ * nothing in the layer reads it, or it's the bottom one.
+ */
+export function underOf(doc: Doc, labelsVersion: number, info: LayerInfo, data: LayerLike, inside?: StackLayer[]): StackLayer[] | undefined {
+  const reads = (l: Pick<StackLayer, "data" | "inside">): boolean => l.data.zones.some(mixesBelow) || !!l.inside?.some(reads);
+  if (!reads({ data, inside })) return undefined;
+  const by = indexLayers(doc.layers);
+  // Bottom first, a group after what's in it, which isn't under it.
+  const layers = doc.layers.slice(0, doc.layers.indexOf(info)).filter((l) => !isInside(by, l, info.id));
+  const under = layerStack({ ...doc, layers }, labelsVersion);
+  return under.length ? under : undefined;
+}
 
 /** Whether a layer, or one inside it, has something to animate. */
 export const moves = (l: StackLayer): boolean => hasMotion(l.data) || !!l.inside?.some(moves);
@@ -1105,25 +1121,28 @@ export function exportFrames(
   cels?: PixelImage[],
   /** A group animated as one: its layers (insideOf), animated under its own zones. */
   inside?: StackLayer[],
-  /** The layer in the picture with what shows below it (belowOf), for an empty one whose effects work on that. */
-  place?: { info: LayerInfo; below: StackLayer[] },
   /**
    * Takes each frame as it's drawn, so a long loop is never in memory all at
    * once: both pictures are good for the length of the call. `art` and `fx`
    * then come back empty (`fx` still null when nothing was lifted).
    */
   each?: (f: number, art: Uint32Array, fx: Uint32Array | null) => void,
+  /** The layers under this one (underOf). */
+  under?: StackLayer[],
+  /** The layer in the picture with what shows below it (belowOf), for an empty one whose effects work on that. */
+  place?: { info: LayerInfo; below: StackLayer[] },
 ): { art: Uint32Array[]; fx: Uint32Array[] | null } {
   setLightScene(scene);
   socketsFor(frameScene(settings));
   try {
-    return layerFrames(d, version, settings, lift, cels, inside, each, place);
+    return layerFrames(d, version, settings, lift, cels, inside, each, under, place);
   } finally {
     setLightScene(null);
+    setBelow(null);
   }
 }
 
-function layerFrames(d: LayerLike, version: number, settings: Doc["settings"], lift: boolean, cels?: PixelImage[], inside?: StackLayer[], each?: (f: number, art: Uint32Array, fx: Uint32Array | null) => void, place?: { info: LayerInfo; below: StackLayer[] }) {
+function layerFrames(d: LayerLike, version: number, settings: Doc["settings"], lift: boolean, cels?: PixelImage[], inside?: StackLayer[], each?: (f: number, art: Uint32Array, fx: Uint32Array | null) => void, under?: StackLayer[], place?: { info: LayerInfo; below: StackLayer[] }) {
   const { w, h } = d.image;
   const n = frameCount(settings);
   if (place && !cels && !inside && place.below.length && readsBelow(d)) {
@@ -1149,6 +1168,7 @@ function layerFrames(d: LayerLike, version: number, settings: Doc["settings"], l
     }
   }
   const group = inside && { image: d.image, inside: frameLayers(inside, { sync: true }) };
+  const below = under && { layers: frameLayers(under, { sync: true }), out: new Uint32Array(w * h) };
   // shortcut: a hand-drawn layer with a blend mode gets its effects lifted all the same (they mix a little differently in Aseprite); upgrade if users ask.
   if (cels) lift = true;
   const fxZones = lift ? d.zones.filter((z) => z.visible && onFxLayer(z)) : [];
@@ -1167,7 +1187,8 @@ function layerFrames(d: LayerLike, version: number, settings: Doc["settings"], l
   for (let f = 0; f < n; f++) {
     const still = cels ? cels[f % cels.length] : d.image;
     const compiled = compiledFor(still === d.image ? d : { ...d, image: still }, version, true);
-    const image = group ? insideAt(group, frameScene(settings), f / n, null) : still;
+    if (below) drawBelow(below.layers, frameScene(settings), f / n, below.out);
+    const image = group ? insideAt(group, frameScene(settings), f / n, below?.out ?? null) : still;
     const full = shared ? shared.full : blank();
     renderFrame(image, d.zones, compiled, f / n, full, settings.loopSeconds);
     clipTo(settings.clip, image, full);

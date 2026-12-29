@@ -16,16 +16,17 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseAse } from "../src/ase";
 import { docToAse, frameDurations, writeAse } from "../src/aseWrite";
-import { spriteToDoc, type SpriteHeader } from "../src/bridge/convert";
+import { aseToDoc, spriteToDoc, type SpriteHeader } from "../src/bridge/convert";
 import { defaultParams } from "../src/engine/behaviours";
-import { frameCount } from "../src/engine/types";
+import { frameCount, type Zone } from "../src/engine/types";
 import { flattenGroup } from "../src/layers";
 import { renderFrame } from "../src/engine/render";
 import { compiledFor, exportFrames, renderAllFrames } from "../src/runtime";
-import { docToResult } from "../src/bridge/convert";
+import { docToPixels, docToResult } from "../src/bridge/convert";
 import { fitLoop, frameStarts, readArt } from "../src/artFrames";
 import { useStore } from "../src/store";
-import { rle } from "../src/persist";
+import { rle, sanitize } from "../src/persist";
+import { rleMap } from "../src/engine/sockets";
 import { composite } from "../src/engine/blend";
 
 const { check, report, result } = groupedChecks();
@@ -259,6 +260,207 @@ report("exact and fractional frame durations");
   report("older projects keep their saved motion");
 }
 
+// ---- the animation is saved in the file: opened again, everything is as it was
+const everything = (d: typeof doc) => {
+  const by = new Map(d.layers.map((l) => [l.id, l.name]));
+  const all = [[d.activeLayer, d] as const, ...Object.entries(d.others)].map(([id, o]) => [by.get(id), {
+    zones: o.zones, labels: rle(o.labels), pieces: rle(o.pieces),
+    fx: Object.entries(o.fx).filter(([, m]) => m.some(Boolean)).map(([k, m]) => [k, rle(m)]),
+    image: Array.from(o.image!.data),
+  }]);
+  return JSON.parse(JSON.stringify({
+    layers: d.layers.map((l) => [l.name, l.visible, l.blend ?? "normal", l.opacity ?? 255, l.kind, by.get(l.parent ?? ""), !!l.collapsed, !!l.merged]),
+    active: by.get(d.activeLayer), data: Object.fromEntries(all),
+    settings: { ...d.settings, clip: d.settings.clip ? rle(d.settings.clip) : null },
+    art: d.art ? { ...d.art, cels: Object.entries(d.art.cels).map(([id, c]) => [by.get(id), c.map((p) => rle(new Uint8Array(p.data.buffer)))]) } : null,
+  }));
+};
+/** What came back different, in words. */
+const lost = (was: typeof doc, now: typeof doc | undefined) => {
+  if (!now) return "no saved animation in the file";
+  const out: string[] = [];
+  const walk = (a: unknown, b: unknown, at: string) => {
+    if (JSON.stringify(a) === JSON.stringify(b)) return;
+    if (a && b && typeof a === "object" && typeof b === "object" && !/image$/.test(at)) {
+      for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) walk((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k], `${at}.${k}`);
+    } else out.push(at);
+  };
+  walk(everything(was), everything(now), "");
+  return out.slice(0, 6).join(" ");
+};
+const reopen = async (d: typeof doc) => aseToDoc("scene.aseprite", await parseAse((await writeAse(docToAse(d, 1))).slice().buffer, 0, true))?.doc;
+const samePictures = (a: typeof doc, b: typeof doc | undefined) => {
+  if (!b) return false;
+  const x = renderAllFrames(a, 50), y = renderAllFrames(b, 60);
+  return x.length === y.length && x.every((f, i) => f.every((v, k) => v === y[i][k]));
+};
+// The scene as the app would have it: its own layer ids, a selection that
+// animates, paint and pieces, layers and a group mixed in, and rain on an empty layer.
+const own = (() => {
+  const id = new Map(doc.layers.map((l, i) => [l.id, `lmq${i}x`]));
+  const others = Object.fromEntries(Object.entries(doc.others).map(([k, v]) => [id.get(k)!, { ...v, labels: v.labels.slice() }]));
+  const d: typeof doc = {
+    ...doc, others, activeLayer: id.get(doc.activeLayer)!, labels: doc.labels.slice(),
+    layers: [...doc.layers.map((l) => ({ ...l, id: id.get(l.id)!, ...(l.parent ? { parent: id.get(l.parent)! } : {}) })), { id: "lrain", name: "Rain", visible: true, blend: "normal" as const }],
+    settings: { loopSeconds: 1.5, fps: 8, clip: Uint8Array.from({ length: W * H }, (_, i) => (i % W > 2 ? 1 : 0)) },
+  };
+  d.others.lrain = { image: { w: W, h: H, data: new Uint32Array(W * H) }, labels: new Uint8Array(W * H).fill(1), fx: {}, pieces: new Uint8Array(W * H), selectedZoneId: 1, version: 0,
+    zones: [{ id: 1, name: "Pluie d’été ☂", behaviour: "rain", visible: true, seed: 2, params: { ...defaultParams("rain"), source: 2 }, color: "#9fc4e8" }] };
+  const named = (name: string) => d.layers.find((l) => l.name === name)!;
+  named("Tree").opacity = 130;
+  named("Ghost").opacity = 0;
+  named("Bush").opacity = 90;
+  named("Bush").blend = "multiply";
+  const t = d.others[named("Tree").id] ?? d;
+  t.pieces = t.labels.map((v, i) => (v ? 1 + (i % 3) : 0));
+  t.fx = { 2: t.labels.map((v, i) => (v && i % 2 ? 2 : 0)), 3: t.labels.map((v) => (v ? 3 : 0)) };
+  // An overlapping effect with keyframes, a node graph with a painted map, and a mix of its own; a signal of the scene.
+  const map = Uint8Array.from({ length: W * H }, (_, i) => (i % 5 ? 0 : 255));
+  const glow = { ...t.zones[0], id: 3, name: "Glow", behaviour: "glow" as const, params: defaultParams("glow"), opacity: 120, blend: "screen" as const,
+    keys: { strength: [{ t: 0, v: 0.2 }, { t: 0.5, v: 1 }] },
+    graph: { nodes: [{ id: "m", type: "map", x: 0, y: 0, map: rleMap(map) }, { id: "s", type: "signal", x: 0, y: 0, signal: "wind" }], plugs: { "@reach": "m", "@timing": "s" } } } as Zone;
+  t.zones = sanitize([...t.zones, glow], t.labels, t.fx);
+  d.settings.signals = [{ id: "wind", name: "Scene wind", graph: { nodes: [{ id: "o", type: "map", x: 0, y: 0, map: rleMap(map) }], plugs: { out: "o" } } }];
+  return d;
+})();
+{
+  const again = await reopen(own);
+  check(lost(own, again) === "", `every zone, mask, layer and setting comes back from the exported file (different: ${lost(own, again)})`);
+  check(samePictures(own, again), "and it plays exactly the same");
+  const twice = again && await reopen(again);
+  check(!!twice && lost(own, twice) === "" && twice.layers.map((l) => l.id).join() === again!.layers.map((l) => l.id).join(), "exported and opened a second time, still the same");
+  // More than one text property holds (64 KB), cut between characters.
+  const long: typeof doc = { ...own, others: { ...own.others, lrain: { ...own.others.lrain, zones: [{ ...own.others.lrain.zones[0], name: "é☂".repeat(40000) }] } } };
+  const longBack = await reopen(long);
+  check(lost(long, longBack) === "", `a long project is saved whole (different: ${lost(long, longBack)})`);
+}
+report("the exported .aseprite file opens again with its animation");
+// Art animated by hand, its frames of different lengths, played twice.
+const drawnDoc = (() => {
+  const step = (k: number) => rgba(W, H, (x, y) => (x >= 2 + k * 3 && x < 5 + k * 3 && y >= 6 && y < 9 ? 0xff2040c0 : 0));
+  const d = spriteToDoc({ t: "sprite", name: "walk", w: W, h: H, durations: [100, 200, 100],
+    layers: [L("a1", "Sky", null, 0), L("a2", "Walk", null, 1, { frames: [1, 2, 3].map((k) => ({ x: 0, y: 0, w: W, h: H, pixels: k })) })] },
+  [rgba(W, H, () => 0xffe6aa78), step(0), step(1), step(2)]).doc;
+  d.settings = fitLoop({ ...d.settings, loopSeconds: 0.8 }, d.art);
+  const walk = d.others.aa2 ?? d;
+  walk.zones = [{ ...shine, id: 1 }];
+  return d;
+})();
+{
+  const again = await reopen(drawnDoc);
+  check(!!drawnDoc.art?.split && again?.art?.frames === 4 && lost(drawnDoc, again) === "" && samePictures(drawnDoc, again),
+    `art animated by hand comes back with its effects, frame lengths and passes (different: ${lost(drawnDoc, again)})`);
+}
+report("exported art animated by hand opens again in restricted mode");
+{
+  // A group taken apart again keeps its zones and mix, for when it's animated as one again.
+  const apart: typeof doc = { ...own, layers: own.layers.map((l) => (l.name === "Bush" ? { ...l, merged: false } : l)) };
+  const again = await reopen(apart);
+  check(lost(apart, again) === "" && samePictures(apart, again), `a group no longer animated as one keeps its zones (different: ${lost(apart, again)})`);
+}
+report("a group taken apart keeps its zones in the exported file");
+{
+  // Layers added in Aseprite have no id: they never take one in use, or one of a layer deleted since.
+  const ase = await parseAse((await writeAse(docToAse(doc, 1))).slice().buffer, 0, true);
+  const sky = ase.layers.findIndex((l) => l.name === "Sky");
+  const zero = "0".repeat(16);
+  const props = (l: (typeof ase.layers)[number]) => l.props!["pixel-shader"];
+  const project = String(props(ase.layers[0]).project).replaceAll('"bb"', `"${zero}"`);
+  const added = { ...ase.layers[sky], name: "New", props: undefined };
+  const marked = ase.layers.map((l) => (l.group && l.name === "Source" ? { ...l, props: { "pixel-shader": { ...props(l), project } } } : l.name === "Tree" ? { ...l, props: { "pixel-shader": { ...props(l), uid: zero } } } : l));
+  // Below everything else, so it's read first.
+  const at = (i: number) => (i > sky ? i + 1 : i);
+  const layers = [...marked.slice(0, sky + 1), added, ...marked.slice(sky + 1)].map((l) => ({ ...l, parent: l === added ? 0 : at(l.parent) }));
+  const zonesOf = (d: typeof doc, name: string) => {
+    const l = d.layers.find((x) => x.name === name);
+    return l && (l.id === d.activeLayer ? d : d.others[l.id]).zones.length;
+  };
+  const back = aseToDoc("x", { ...ase, layers })!.doc;
+  const without = aseToDoc("x", { ...ase, layers: layers.map((l) => (l.name === "Tree" ? { ...l, props: { "pixel-shader": { role: "previous" } } } : l)) })!.doc;
+  check(zonesOf(back, "New") === 0 && zonesOf(back, "Tree") === 2, `a layer added below keeps out of another's zones (${zonesOf(back, "New")}, ${zonesOf(back, "Tree")})`);
+  check(zonesOf(without, "New") === 0 && zonesOf(without, "Tree") === undefined, `nor takes a deleted layer's (${zonesOf(without, "New")})`);
+}
+report("layers added in Aseprite get ids of their own");
+// A drawing that's there on frame 1 and gone on the next, on a layer named like an export's.
+const blinkDoc = (() => {
+  const d = spriteToDoc({ t: "sprite", name: "blink", w: W, h: H, durations: [100, 100, 100],
+    layers: [L("a1", "Sky", null, 0), L("a2", "Blink [ANIM]", null, 1, { frames: [{ x: 0, y: 0, w: W, h: H, pixels: 1 }, { x: 0, y: 0 }, { x: 0, y: 0 }] })] },
+  [rgba(W, H, () => 0xffe6aa78), rgba(W, H, (x, y) => (x > 3 && x < 8 && y > 3 && y < 8 ? 0xff2040c0 : 0))]).doc;
+  return d;
+})();
+{
+  const again = await reopen(blinkDoc);
+  check(blinkDoc.art?.frames === 3 && lost(blinkDoc, again) === "" && samePictures(blinkDoc, again), `a blink is still one (different: ${lost(blinkDoc, again)})`);
+}
+report("a drawing on frame 1 only stays a drawing, whatever its name");
+{
+  const far = new Uint32Array(40000).fill(0xff2040c0, 39990);
+  const back = await parseAse((await writeAse({ w: 40000, h: 1, durations: [100], layers: [{ name: "Far", visible: true, blend: "normal", group: false, collapsed: false, level: 0, frames: [far] }] })).slice().buffer);
+  check(back.layers[0].image!.data.every((v, i) => v === far[i]), "art past pixel 32767 stays where it is");
+}
+report("art far out on a very wide canvas is kept");
+
+// ---- effects that read what's below their layer
+// Each layer is exported on its own, but particles fade into the picture under it and an effect's blend mode works on it.
+{
+  // Sky with moving leaves; a mostly see-through layer over it, on its own or in a group animated as one.
+  const over = (merged: boolean) => {
+    const { doc: d } = spriteToDoc({ t: "sprite", name: "under", w: W, h: H, layers: [
+      L("b1", "Sky", null, 0), L("b2", "Air", merged ? "b3" : null, 1), ...(merged ? [L("b3", "Group", null, undefined)] : []),
+    ] }, [rgba(W, H, (x, y) => ((x + y) % 5 ? 0xffe6aa78 : 0xffb48c5a)), rgba(W, H, (x, y) => (x < 3 && y > 8 ? 0xff2040c0 : 0))]);
+    d.settings = { loopSeconds: 1, fps: 8 };
+    const at = (name: string) => { const id = d.layers.find((l) => l.name === name)!.id; return id === d.activeLayer ? d : d.others[id]; };
+    at("Sky").labels.fill(1);
+    at("Sky").zones = [leaves(1, 3)];
+    if (merged) {
+      const g = d.layers.find((l) => l.name === "Group")!;
+      g.merged = true;
+      d.others[g.id] = { image: { w: W, h: H, data: at("Air").image!.data.slice() }, labels: new Uint8Array(W * H), fx: {}, pieces: new Uint8Array(W * H), zones: [], selectedZoneId: null, version: 0 };
+    }
+    return { d, air: at("Air") };
+  };
+  const particles = { id: 1, name: "Particles", behaviour: "particles" as const, visible: true, seed: 5, params: { ...defaultParams("particles"), style: 1, source: 2, colours: 1, count: 18, travel: 6 }, color: "#fff3a8" };
+  const stars = { ...particles, name: "Stars", behaviour: "stars" as const, params: { ...defaultParams("stars"), source: 1 }, blend: "multiply" as const };
+  for (const [what, zone, merged] of [["particles", particles, false], ["particles in a group animated as one", particles, true], ["an effect's blend mode", stars, false]] as const) {
+    const { d, air } = over(merged);
+    air.fx = { 1: new Uint8Array(W * H).fill(1) };
+    air.zones = [zone];
+    const want = renderAllFrames(d, 1), out = docToAse(d, 1);
+    // The layer's own frames: its effects over its art.
+    const flat = (art: Uint32Array[], fx?: Uint32Array[] | null) => art.map((px, f) => px.map((c, i) => fx?.[f][i] || c));
+    const layerOf = (name: string) => out.layers.find((l) => l.name === name)?.frames;
+    const own = flat(layerOf(`${merged ? "Group" : "Air"} [ANIM]`)!, layerOf("Air FX [ANIM]"));
+    const alone = exportFrames(air, 1, d.settings, false).art;
+    let differ = 0;
+    want.forEach((px, f) => {
+      const got = new Uint32Array(W * H);
+      // What's in a hidden group doesn't show (a group comes right before its contents).
+      let hidden = Infinity;
+      for (const l of out.layers) {
+        if (l.level > hidden) continue;
+        hidden = l.visible ? Infinity : l.level;
+        if (l.visible && !l.group) l.frames[f % l.frames.length].forEach((c, i) => { if (c >>> 24) got[i] = composite(got[i], c, l.blend); });
+      }
+      if (px.some((v, i) => v !== got[i])) differ++;
+    });
+    check(differ === 0, `${what} over another layer: the export is the preview (${differ} of ${want.length} frames differ)`);
+    check(own.some((px, f) => px.some((v, i) => v !== alone[f][i])), `${what}: what's below shows in it`);
+    // What goes straight into Aseprite is the same.
+    const { header, frames } = docToPixels(d, 1, new Map());
+    const sent = header.layers.find((l) => l.uid === (merged ? "b3" : "b2"))!;
+    const placed = (list: typeof sent.frames) => list.map((o) => {
+      const c = "same" in o ? list[o.same] : o, full = new Uint32Array(W * H);
+      if ("same" in c) return full;
+      const crop = new Uint32Array(frames[c.rle]);
+      for (let y = 0; y < c.h; y++) full.set(crop.subarray(y * c.w, (y + 1) * c.w), (c.y + y) * W + c.x);
+      return full;
+    });
+    const same = flat(placed(sent.frames), sent.fx && placed(sent.fx)).every((px, f) => px.every((v, i) => v === own[f][i]));
+    check(same, `${what}: the extension is sent the same pixels`);
+  }
+  report("effects that read the layers below export as previewed");
+}
+
 // ---- in Aseprite
 const bin = findAseprite();
 if (!bin) {
@@ -310,6 +512,62 @@ end
   check(differ === 0, `Aseprite draws every frame as the app does (${differ} of ${n} differ)`);
   check(new Set(want.map((f) => f.join())).size > 1, "the scene moves");
   report("Aseprite composites every animated frame like the app");
+
+  // The extension on a file the app exported: it knows it as one of its own.
+  // Then Aseprite saves it, and the app opens that.
+  const long = { ...own, others: { ...own.others, lrain: { ...own.others.lrain, zones: [{ ...own.others.lrain.zones[0], name: "é☂".repeat(40000) }] } } };
+  for (const [name, d] of [["own", own], ["drawn", drawnDoc], ["long", long], ["blink", blinkDoc]] as const) writeFileSync(join(dir, `${name}.aseprite`), await writeAse(docToAse(d, 1)));
+  writeFileSync(join(dir, "ext.lua"), `
+local S = dofile(${JSON.stringify(join(process.cwd(), "aseprite/pixel-shader/sprite.lua"))})
+local o = io.open(${q("ext.txt")}, "w")
+local function names(layers, d)
+  local t = {}
+  for _, l in ipairs(layers) do t[#t + 1] = l.name .. (l.isVisible and "" or "(hidden)") .. (l.isGroup and "[" .. names(l.layers) .. "]" or "") end
+  return table.concat(t, ",")
+end
+for _, file in ipairs({ "own", "drawn", "long", "blink" }) do
+  local spr = app.open(${q("")} .. "/" .. file .. ".aseprite")
+  local tree = S.sourceTree(spr)
+  local p = io.open(${q("")} .. "/" .. file .. ".json", "wb"); p:write(S.savedProject(spr) or ""); p:close()
+  local head = S.describe(spr, tree, nil)
+  local list = {}
+  for _, l in ipairs(head.layers) do list[#list + 1] = l.name .. (l.visible and "" or "(hidden)") end
+  o:write(table.concat(list, ","), " ids:", tostring(not S.needsIds(tree)), " edits:", #S.handEdits(spr), " art:", tostring(head.artFrames), "\\n")
+  spr:saveAs(${q("")} .. "/" .. file .. "-saved.aseprite")
+  if file == "own" then
+    local before = names(spr.layers)
+    for _, l in ipairs(spr.layers[1].layers) do
+      if l.name == "Rain [ANIM]" or l.name == "Rain FX [ANIM]" then
+        local img = Image(3, 3, ColorMode.RGB); img:clear(Color { r = 255, g = 0, b = 0 })
+        spr:newCel(l, 2, img, Point(1, 1))
+      end
+    end
+    o:write("painted: ", table.concat(S.handEdits(spr), ","), "\\n")
+    -- The extension's own export takes the place of the app's, nothing left twice.
+    S.apply(spr, tree, { frames = 4, duration = 125, project = "{}", layers = {} }, {}, false)
+    o:write(names(spr.layers), "\\n")
+  end
+  spr:close()
+end
+o:close()
+  `);
+  execFileSync(bin, ["-b", "--script", join(dir, "ext.lua")], { stdio: "ignore" });
+  const [ownLine, painted, replaced, drawnLine, longLine, blinkLine] = readFileSync(join(dir, "ext.txt"), "utf8").trim().split("\n");
+  check(ownLine === "Sky,Tree,Shade,Grove,Ghost(hidden),Leaf,Bush,Rain ids:true edits:0 art:nil", `the extension reads the source layers, and nothing painted on since: ${ownLine}`);
+  check(/^painted: Rain( FX)? \[ANIM\]/.test(painted), `painting on an animated layer is noticed: ${painted}`);
+  check(replaced === "Source[Sky,Grove[Tree,Shade],Ghost(hidden),Bush[Leaf],Rain]", `its export replaces the app's animated layers and shows the originals: ${replaced}`);
+  check(drawnLine === "Sky,Walk ids:true edits:0 art:3", `a drawing's own frames are known: ${drawnLine}`);
+  check(blinkLine === "Sky,Blink [ANIM] ids:true edits:0 art:3", `a blink: ${blinkLine}`);
+  check(longLine === ownLine, `a long project: ${longLine}`);
+  for (const [name, d] of [["own", own], ["drawn", drawnDoc], ["long", long], ["blink", blinkDoc]] as const) {
+    const text = readFileSync(join(dir, `${name}.json`), "utf8");
+    const prop = docToAse(d, 1).layers[0].props!;
+    check(text === [prop.project, prop.project2, prop.project3, prop.project4, prop.project5].filter(Boolean).join(""), `the extension finds the saved animation (${name}, ${text.length} characters)`);
+    const saved = readFileSync(join(dir, `${name}-saved.aseprite`));
+    const back = aseToDoc("saved.aseprite", await parseAse(new Uint8Array(saved).buffer, 0, true))?.doc;
+    check(lost(d, back) === "" && samePictures(d, back), `saved again by Aseprite, it opens in the app as it was (${name}, different: ${lost(d, back)})`);
+  }
+  report("the extension and Aseprite keep the animation the app exported");
 }
 export const outcome = result();
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

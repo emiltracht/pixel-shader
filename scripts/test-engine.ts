@@ -1900,7 +1900,7 @@ block("colours, shapes and layers below", 900, ["colour", "beneath", "rain", "sn
     if (!shown.some((f) => !same(f, plain))) off.push(`${b}: does nothing`);
     if (b === "light" && renderAllFrames(was, 1).some((f) => !same(f, plain))) off.push(`${b}: an old zone changed`);
     const info = on.layers[2];
-    const { art } = exportFrames(on, 1, on.settings, false, null, undefined, undefined, { info, below: belowOf(on, 1, info) });
+    const { art } = exportFrames(on, 1, on.settings, false, null, undefined, undefined, undefined, undefined, { info, below: belowOf(on, 1, info) });
     if (!art.every((a, f) => a.every((c, i) => (A(c) ? composite(plain[i], c, "normal") : plain[i]) === shown[f][i]))) off.push(`${b}: the export differs`);
   }
   check("effects on an empty layer read the layers below", !off.length, off.join(", "));
@@ -1918,7 +1918,7 @@ block("colours, shapes and layers below", 900, ["colour", "beneath", "rain", "sn
   };
   const exported = (d: Doc) => {
     const info = d.layers.at(-1)!, i = d.layers.length - 1;
-    return exportFrames(d, d.labelsVersion, d.settings, false, null, undefined, undefined, { info, below: belowOf(d, d.labelsVersion, info) }).art
+    return exportFrames(d, d.labelsVersion, d.settings, false, null, undefined, undefined, undefined, undefined, { info, below: belowOf(d, d.labelsVersion, info) }).art
       .map((a, f) => {
         const under = new Uint32Array(W * H);
         renderComposite({ ...d, ...data(nothing), layers: d.layers.map((l, k) => (k === i ? { ...l, visible: false } : l)) } as Doc, 1, f / 8, under, { sync: true });

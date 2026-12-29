@@ -293,7 +293,7 @@ export function Guide() {
               items={[
                 ["Animated GIF", "The art's own colours, looping forever. Its pixels are clear or solid: GIF has no half see-through."],
                 ["Sprite sheet", "One PNG with every frame, in a row, a square grid or 8 columns."],
-                ["Aseprite file", "Every layer animated on its own, the source art kept untouched."],
+                ["Aseprite file", "Every layer animated on its own, the source art kept untouched. Opens again here, or in the extension, with its zones and settings."],
                 ["PNG frames", "A ZIP of numbered frames, ready to drop into Aseprite or an engine."],
                 ["Project file", "Image, zones and settings, to pick up where you left off."],
               ]}

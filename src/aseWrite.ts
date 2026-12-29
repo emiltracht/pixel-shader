@@ -1,9 +1,10 @@
 import { BLEND_MODES, type BlendMode } from "./engine/blend";
 import { frameCount } from "./engine/types";
-import { frameStarts } from "./artFrames";
+import { drawnFrames, frameStarts } from "./artFrames";
 import { hasMotion, indexLayers, isGroup, isPlain, mergedParent, opacityOf, type LayerInfo } from "./layers";
-import { belowOf, exportFrames, insideOf, lightScene, moves, type LayerLike } from "./runtime";
+import { belowOf, exportFrames, insideOf, lightScene, moves, underOf, type LayerLike } from "./runtime";
 import type { Doc } from "./store";
+import { celHash, docToProject, uidsOf, type CelInfo } from "./bridge/convert";
 
 /**
  * Writer for Aseprite files (.aseprite), following the same published spec
@@ -21,9 +22,21 @@ import type { Doc } from "./store";
  * in the source layer and is never replaced: only its effects are added.
  * Frames that repeat become linked cels, cels are cropped to what's drawn,
  * frame lengths add up to the loop length and a "Loop" tag spans it all.
+ *
+ * The animation itself (zones, masks, settings) is saved on the layers as
+ * the extension saves it, so the file opens again with it, here and in the
+ * extension: see S.apply in aseprite/pixel-shader/sprite.lua, and aseToDoc.
  */
 /** After the name of a layer that plays the animation, to tell it from the art (as the Aseprite extension does). */
 const ANIM = " [ANIM]";
+
+/** The extension's name, which its layer properties are kept under. */
+const EXTENSION = "pixel-shader";
+/** Longest piece of text in one property, in bytes: Aseprite's hold 64 KB. */
+const PART = 60000;
+
+/** Layer properties, as Aseprite's extensions save them (numbers are whole). */
+export interface AseProps { [name: string]: string | number | boolean | AseProps }
 
 export interface AseOutLayer {
   name: string;
@@ -37,6 +50,10 @@ export interface AseOutLayer {
   level: number;
   /** Full-canvas pictures, one per frame; a single one is held for the whole loop. Empty on groups. */
   frames: Uint32Array[];
+  /** Animated by hand: blank frames after the first are part of it (a picture on frame 1 only otherwise holds still). */
+  drawn?: boolean;
+  /** What's saved on it for the extension and for opening the file again. */
+  props?: AseProps;
 }
 
 export interface AseOut {
@@ -88,11 +105,34 @@ export function docToAse(doc: Doc, labelsVersion: number): AseOut {
   }
 
   const out: AseOutLayer[] = [];
+  const uids = uidsOf(doc.layers);
+  const cels: CelInfo = new Map();
   const entry = (l: LayerInfo, level: number, group: boolean, frames: Uint32Array[]): AseOutLayer => ({
     name: l.name, visible: l.visible, blend: l.blend ?? "normal", opacity: opacityOf(l), group, collapsed: group && !!l.collapsed, level, frames,
   });
+  /** A layer or group of the document, marked to find its zones again; `hidden` under its animation. */
+  const source = (l: LayerInfo, level: number, frames: Uint32Array[], hidden: boolean): AseOutLayer => {
+    const props: AseProps = { uid: uids.get(l.id)! };
+    if (hidden && l.visible) props.hiddenForAnim = true;
+    // Aseprite doesn't keep how a group mixes, and a layer's opacity is otherwise read as part of its pixels.
+    if (isGroup(l) && (l.merged || !isPlain(l))) Object.assign(props, { blend: l.blend ?? "normal", opacity: opacityOf(l) });
+    if (!isGroup(l) && opacityOf(l) < 255) props.ownOpacity = true;
+    if (frames.length) {
+      const box = drawnBox(frames[0], w, h);
+      if (box) cels.set(l.id, { x: box.x, y: box.y, hash: celHash({ w: box.w, h: box.h, data: crop(frames[0], w, box) }) });
+    }
+    return { ...entry(l, level, isGroup(l), frames), ...(hidden ? { visible: false } : {}), props };
+  };
+  /** A layer that plays the animation of `l`, with what tells the extension whether it was painted on since. */
+  const hashes: Record<string, string> = {};
+  const playing = (l: LayerInfo, fx: boolean, layer: AseOutLayer) => {
+    const src = uids.get(l.id)! + (fx ? ":fx" : "");
+    hashes[src] = framesHash(layer.frames, w, h);
+    out.push({ ...layer, name: `${l.name}${fx ? " FX" : ""}${ANIM}`, props: { role: "anim", src } });
+  };
 
-  out.push({ name: "Source", visible: true, blend: "normal", group: true, collapsed: false, level: 0, frames: [] });
+  const top: AseOutLayer = { name: "Source", visible: true, blend: "normal", group: true, collapsed: false, level: 0, frames: [] };
+  out.push(top);
   const colours = new Set<number>();
   /** The loop of a layer or group animated as one (its layers' motion in it), or null if it doesn't move. */
   const loopOf = (l: LayerInfo) => {
@@ -100,36 +140,40 @@ export function docToAse(doc: Doc, labelsVersion: number): AseOut {
     const got = dataOf(l.id);
     const inside = insideOf(doc, labelsVersion, l);
     if (!got || !(hasMotion(got.d) || inside?.some(moves))) return null;
-    const loop = exportFrames(got.d, got.version, doc.settings, isPlain(l), scene, doc.art?.cels[l.id], inside, { info: l, below: belowOf(doc, labelsVersion, l) });
+    const loop = exportFrames(got.d, got.version, doc.settings, isPlain(l), scene, doc.art?.cels[l.id], inside, undefined, underOf(doc, labelsVersion, l, got.d, inside), { info: l, below: belowOf(doc, labelsVersion, l) });
     return { art: pick(loop.art), fx: loop.fx && pick(loop.fx) };
   };
   const walk = (parent: string | undefined, level: number) => {
     for (const l of kids.get(parent) ?? []) {
       const loop = loopOf(l);
       if (isGroup(l)) {
-        out.push({ ...entry(l, level, true, []), ...(loop ? { visible: false } : {}) });
+        out.push(source(l, level, [], !!loop));
         walk(l.id, level + 1);
       } else {
         const data = dataOf(l.id)?.d.image.data;
         if (!data) continue;
-        const cels = doc.art?.cels[l.id];
-        if (cels) {
+        const drawn = doc.art?.cels[l.id];
+        if (drawn) {
           // Its own frames, played as drawn, with its effects above.
-          out.push(entry(l, level, false, starts.map((k) => cels[k % cels.length].data)));
-          for (const c of new Set(cels)) if (colours.size <= 256) for (let i = 0; i < c.data.length; i++) if (c.data[i] >>> 24) colours.add(c.data[i]);
-          if (loop?.fx) out.push({ name: `${l.name} FX${ANIM}`, visible: l.visible, blend: "normal", opacity: opacityOf(l), group: false, collapsed: false, level, frames: loop.fx });
+          out.push({ ...source(l, level, starts.map((k) => drawn[k % drawn.length].data), false), drawn: true });
+          for (const c of new Set(drawn)) if (colours.size <= 256) for (let i = 0; i < c.data.length; i++) if (c.data[i] >>> 24) colours.add(c.data[i]);
+          if (loop?.fx) playing(l, true, { ...entry(l, level, false, loop.fx), blend: "normal" });
           continue;
         }
-        out.push({ ...entry(l, level, false, [data]), ...(loop ? { visible: false } : {}) });
+        out.push(source(l, level, [data], !!loop));
         if (colours.size <= 256) for (let i = 0; i < data.length; i++) if (data[i] >>> 24) colours.add(data[i]);
       }
       if (!loop) continue;
       // Right above the original (a group animated as one: above the group).
-      out.push({ ...entry(l, level, false, loop.art), name: `${l.name}${ANIM}` });
-      if (loop.fx) out.push({ name: `${l.name} FX${ANIM}`, visible: l.visible, blend: "normal", group: false, collapsed: false, level, frames: loop.fx });
+      playing(l, false, entry(l, level, false, loop.art));
+      if (loop.fx) playing(l, true, entry(l, level, false, loop.fx));
     }
   };
   walk(undefined, 1);
+  top.props = {
+    role: "source", ...inParts("project", docToProject(doc, cels, true)), hashes, frames: starts.length,
+    ...(doc.art ? { artFrames: drawnFrames(doc.art) } : {}),
+  };
 
   return {
     w, h,
@@ -138,6 +182,78 @@ export function docToAse(doc: Doc, labelsVersion: number): AseOut {
     palette: colours.size <= 256 ? Uint32Array.from(colours) : undefined,
     tag: "Loop",
   };
+}
+
+/** Text as properties: `name`, `name2`, `name3`… each cut at a whole UTF-8 character (as S.saveProject does). */
+function inParts(name: string, text: string): AseProps {
+  const bytes = new TextEncoder().encode(text);
+  const out: AseProps = {};
+  for (let at = 0, k = 1; at < bytes.length; k++) {
+    let stop = Math.min(bytes.length, at + PART);
+    while (stop < bytes.length && (bytes[stop] & 0xc0) === 0x80) stop--;
+    out[k === 1 ? name : `${name}${k}`] = new TextDecoder().decode(bytes.subarray(at, stop));
+    at = stop;
+  }
+  return out;
+}
+
+interface Box { x: number; y: number; w: number; h: number }
+
+/** The bounds of a cel with what's drawn, or null when nothing is. */
+function drawnBox(px: Uint32Array, w: number, h: number): Box | null {
+  let x0 = w, y0 = h, x1 = -1, y1 = -1;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      if (px[y * w + x] >>> 24) {
+        if (x < x0) x0 = x;
+        if (x > x1) x1 = x;
+        if (y < y0) y0 = y;
+        if (y > y1) y1 = y;
+      }
+    }
+  }
+  if (x1 < 0) return null;
+  // A cel's place is a signed 16-bit number: further out, it starts there with clear pixels first.
+  const x = Math.min(x0, 0x7fff), y = Math.min(y0, 0x7fff);
+  return { x, y, w: x1 - x + 1, h: y1 - y + 1 };
+}
+
+function crop(px: Uint32Array, w: number, b: Box): Uint32Array {
+  const out = new Uint32Array(b.w * b.h);
+  for (let y = 0; y < b.h; y++) out.set(px.subarray((b.y + y) * w + b.x, (b.y + y) * w + b.x + b.w), y * b.w);
+  return out;
+}
+
+/**
+ * A layer's cels as one 64-bit number, worked out as the extension does
+ * (hashLayer in sprite.lua): it compares them to notice painting on an
+ * animated layer, and asks before replacing it.
+ */
+function framesHash(frames: Uint32Array[], w: number, h: number): string {
+  let hi = 0xcbf29ce4, lo = 0x84222325;
+  // h = (h ^ v) * 0x100000001b3, in two halves.
+  const mix = (vhi: number, vlo: number) => {
+    const a = (hi ^ vhi) >>> 0, b = (lo ^ vlo) >>> 0;
+    const low = b * 0x1b3;
+    lo = low >>> 0;
+    hi = (a * 0x1b3 + Math.floor(low / 0x100000000) + ((b << 8) >>> 0)) >>> 0;
+  };
+  for (const px of frames) {
+    const b = drawnBox(px, w, h);
+    if (!b) {
+      mix(0, 0x5a5a);
+      continue;
+    }
+    const down = b.y * 131071;
+    mix(Math.floor(down / 0x100000000), (b.x * 31) ^ (down >>> 0));
+    mix(0, b.w);
+    mix(0, b.h);
+    const d = crop(px, w, b);
+    const whole = d.length - (d.length % 16);
+    for (let i = 0; i < whole; i += 2) mix(d[i + 1], d[i]);
+    for (let i = whole; i < d.length; i++) for (let k = 0; k < 32; k += 8) mix(0, (d[i] >>> k) & 0xff);
+  }
+  return hi.toString(16).padStart(8, "0") + lo.toString(16).padStart(8, "0");
 }
 
 class Bytes {
@@ -161,6 +277,18 @@ class Bytes {
     const b = new TextEncoder().encode(s);
     this.u16(b.length);
     this.bytes(b);
+  }
+  /** A property map: how many, then each one's name, type and value. */
+  props(map: AseProps) {
+    const list = Object.entries(map);
+    this.u32(list.length);
+    for (const [name, v] of list) {
+      this.str(name);
+      if (typeof v === "boolean") { this.u16(0x01); this.u8(v ? 1 : 0); }
+      else if (typeof v === "number") { this.u16(0x06); this.u32(v); }
+      else if (typeof v === "string") { this.u16(0x0d); this.str(v); }
+      else { this.u16(0x12); this.props(v); }
+    }
   }
   done(): Uint8Array {
     const out = new Uint8Array(this.length);
@@ -207,6 +335,10 @@ export async function writeAse(spec: AseOut): Promise<Uint8Array> {
       for (const c of pal) { b.u16(0); b.u8(c & 0xff); b.u8((c >>> 8) & 0xff); b.u8((c >>> 16) & 0xff); b.u8(c >>> 24); }
     }));
   }
+  // Names the extension, for the layer properties below to refer to (as entry 1).
+  if (layers.some((l) => l.props)) {
+    chunks[0].push(await chunk(0x2008, (b) => { b.u32(1); b.zeros(8); b.u32(1); b.u8(2); b.zeros(7); b.str(EXTENSION); }));
+  }
   for (const l of layers) {
     chunks[0].push(await chunk(0x2004, (b) => {
       b.u16((l.visible ? 1 : 0) | 2 | (l.collapsed ? 32 : 0));
@@ -218,6 +350,12 @@ export async function writeAse(spec: AseOut): Promise<Uint8Array> {
       b.zeros(3);
       b.str(l.name);
     }));
+    if (l.props) {
+      // User data of the layer just before it: one property map.
+      const map = new Bytes();
+      map.props(l.props);
+      chunks[0].push(await chunk(0x2020, (b) => { b.u32(4); b.u32(12 + map.length); b.u32(1); b.u32(1); b.bytes(map.done()); }));
+    }
   }
   if (spec.tag) {
     chunks[0].push(await chunk(0x2018, (b) => {
@@ -254,6 +392,10 @@ export async function writeAse(spec: AseOut): Promise<Uint8Array> {
         chunks[f].push(c.chunk);
         celAt.set(f, c.at);
       }
+    }
+    // Drawn on frame 1 only: a clear pixel on frame 2 tells it from a picture that holds still.
+    if (layers[li].drawn && frames.length > 1 && !frames.some((px, f) => f > 0 && drawnBox(px, w, h))) {
+      chunks[1].push(await celChunk(li, new Uint32Array(1), { x: 0, y: 0, w: 1, h: 1 }));
     }
   }
 
@@ -302,30 +444,18 @@ function linked(layer: number, frame: number, [x, y]: [number, number]) {
 
 /** A compressed cel cropped to what's drawn; null when nothing is. */
 async function imageCel(layer: number, px: Uint32Array, w: number, h: number) {
-  let x0 = w, y0 = h, x1 = -1, y1 = -1;
-  for (let y = 0; y < h; y++) {
-    for (let x = 0; x < w; x++) {
-      if (px[y * w + x] >>> 24) {
-        if (x < x0) x0 = x;
-        if (x > x1) x1 = x;
-        if (y < y0) y0 = y;
-        if (y > y1) y1 = y;
-      }
-    }
-  }
-  if (x1 < 0) return null;
-  const cw = x1 - x0 + 1, ch = y1 - y0 + 1;
-  const raw = new Uint8Array(cw * ch * 4);
-  const words = new Uint32Array(raw.buffer);
+  const box = drawnBox(px, w, h);
+  return box && { at: [box.x, box.y] as [number, number], chunk: await celChunk(layer, crop(px, w, box), box) };
+}
+
+async function celChunk(layer: number, px: Uint32Array, { x, y, w, h }: Box) {
   // The engine's 0xAABBGGRR words are Aseprite's R,G,B,A bytes on little-endian machines.
-  for (let y = 0; y < ch; y++) words.set(px.subarray((y0 + y) * w + x0, (y0 + y) * w + x0 + cw), y * cw);
-  const z = await deflate(raw);
-  const at: [number, number] = [x0, y0];
-  return { at, chunk: await chunk(0x2005, (b) => {
-    b.u16(layer); b.i16(x0); b.i16(y0); b.u8(255); b.u16(2); b.i16(0); b.zeros(5);
-    b.u16(cw); b.u16(ch);
+  const z = await deflate(new Uint8Array(px.buffer));
+  return chunk(0x2005, (b) => {
+    b.u16(layer); b.i16(x); b.i16(y); b.u8(255); b.u16(2); b.i16(0); b.zeros(5);
+    b.u16(w); b.u16(h);
     b.bytes(z);
-  }) };
+  });
 }
 
 /** zlib-deflate with the platform's CompressionStream. */

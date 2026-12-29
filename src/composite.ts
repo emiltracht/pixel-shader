@@ -172,6 +172,12 @@ function recolour(want: number, under: number) {
   return want;
 }
 
+/** The layers under one that's exported on its own, animated and stacked, as what's below it (see setBelow). */
+export function drawBelow(layers: FrameLayer[], scene: FrameScene, ph: number, out: Uint32Array) {
+  stackLayers(layers, scene, ph, out, false);
+  setBelow(out);
+}
+
 /** What's below a layer inside a group: the layers under it in the group, over what's below the group. */
 function backdrop(under: Uint32Array, group: Uint32Array) {
   const b = new Uint32Array(group.length);
