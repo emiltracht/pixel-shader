@@ -9,6 +9,7 @@ import { BOX, disconnect, openNodes, plugName } from "./nodesUI";
 import { CARRIERS, CLIP_BASES, canRide, clipBase, getBehaviour, isClipped, isWholeLayer, markedPaint, param, paramVisible, type BehaviourDef, type ParamDef } from "../engine/behaviours";
 import { frameCount, type Zone } from "../engine/types";
 import { stateOf } from "../engine/modes";
+import { realPace } from "../engine/parallax";
 import { compiledZones, useCompileTick } from "../runtime";
 import { useShallow } from "zustand/react/shallow";
 import { usePrefs } from "../shortcuts";
@@ -540,6 +541,7 @@ function ParamControl({ p, zone, loopSeconds, accent, bare }: { p: ParamDef; zon
   if (over) return <PlugRow zone={zone} socket={over.id} label={p.label} />;
   if (zone.graph?.plugs[p.id] && plugged(zone, p.id)) return <PlugRow zone={zone} socket={p.id} label={p.label} />;
   const key = keyable(p) ? <KeyButton p={p} zone={zone} /> : undefined;
+  const parallax = zone.behaviour === "clouds" && p.id === "pace" ? compiledZones(useStore.getState(), useStore.getState().labelsVersion).get(zone.id)?.parallax : null;
   if (p.kind === "clip") return <ClipControl p={p} zone={zone} />;
   if (p.kind === "angle") {
     return <AngleDial label={p.label} value={v} hint={p.hint} defaultValue={p.default} adornment={key} compact={bare} onChange={(x) => setParam(zone.id, p.id, x)} />;
@@ -562,7 +564,8 @@ function ParamControl({ p, zone, loopSeconds, accent, bare }: { p: ParamDef; zon
       accent={accent}
       adornment={key}
       inline
-      format={(x) => formatValue(p, x, loopSeconds)}
+      // What the front layer really scrolls at: whole tiles a loop.
+      format={(x) => (parallax && x === v ? `${Math.round(realPace(parallax, x, param(now.params, def, "depth"), loopSeconds, param(now.params, def, "order") === 1) * 10) / 10}` : formatValue(p, x, loopSeconds))}
       onChange={(x) => setParam(zone.id, p.id, x)}
     />
   );
@@ -605,7 +608,10 @@ function SelectControl({ p, value, options, onChange }: { p: ParamDef; value: nu
   // Each option: its text, 8px padding each side, and a 1px divider; the label column and gap: 86px.
   const needed = options.reduce((n, o) => n + optionWidth(o.label) + 17, 1);
   const inline = width > 0 && needed <= width - 86;
-  const control = <Segmented label={p.label} value={value} options={options} onChange={onChange} />;
+  // Too many for one row: as many side by side as fit, two at least, and no last one on its own when there's a better way.
+  const fit = Math.max(2, Math.floor((width - 1) / Math.max(...options.map((o) => optionWidth(o.label) + 17))));
+  const columns = width > 0 && needed > width + 3 ? (options.length % fit === 1 && fit > 2 ? fit - 1 : Math.min(fit, options.length)) : undefined;
+  const control = <Segmented label={p.label} value={value} options={options} onChange={onChange} columns={columns} />;
   return (
     <div ref={ref}>
       {inline ? (

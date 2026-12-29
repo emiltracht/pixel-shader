@@ -337,8 +337,7 @@
    "direction": 270,
    "waveLength": 10,
    "variation": 0.3,
-   "delay": 0,
-   "beneath": 1
+   "delay": 0
   },
   "shine": {
    "clip": 0,
@@ -613,8 +612,7 @@
    "wave": 0,
    "waveFrom": 0,
    "waveDir": 270,
-   "waveBand": 3,
-   "beneath": 1
+   "waveBand": 3
   },
   "boil": {
    "drawings": 3,

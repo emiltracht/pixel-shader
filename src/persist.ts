@@ -4,7 +4,7 @@ import { singleLayer, type Doc, type LayerData, type LayerInfo, type TabState } 
 import type { Key, Zone } from "./engine/types";
 import { EASES, sortKeys } from "./engine/keys";
 import { MAX_LAYER_PIXELS, MAX_PIXELS, blobToPixels, canvasToBlob, pixelsToCanvas } from "./io";
-import { BEHAVIOURS, EFFECTS } from "./engine/behaviours";
+import { BEHAVIOURS, EFFECTS, readsBelow } from "./engine/behaviours";
 import { COLOUR_SLOTS, SPEED_REF } from "./engine/util";
 import { packFx, splitFx, type FxMaps } from "./fx";
 import { sanitizeGraph, sanitizeSignals } from "./engine/sockets";
@@ -172,7 +172,7 @@ export const ADDED_PARAMS: { since: number; behaviour: string; param: string; ol
   // Particles: older zones are fireflies (Emitter is new).
   { since: 7, behaviour: "particles", param: "style", old: 0 },
   // Effects on an empty layer kept to it, and a picked colour was drawn flat.
-  ...[...EFFECTS].map((behaviour) => ({ since: 9, behaviour: behaviour as string, param: "beneath", old: 0 })),
+  ...[...EFFECTS].filter(readsBelow).map((behaviour) => ({ since: 9, behaviour: behaviour as string, param: "beneath", old: 0 })),
   ...["rain", "snow", "falling", "drip"].map((behaviour) => ({ since: 9, behaviour, param: "shaded", old: 0 })),
 ];
 

@@ -2276,6 +2276,9 @@ const beneath: ParamDef = {
   hint: "On an empty layer: whether the effect works with the picture on the layers below it, or only with its own.",
 };
 
+/** Shimmer and Palette cycle change the art's own pixels: they need some on their layer. */
+export const readsBelow = (id: BehaviourId) => EFFECTS.has(id) && id !== "shimmer" && id !== "cycle";
+
 /** What each setting is about, where it means the same in every mode. */
 const GROUP: Record<ParamGroup, string[]> = {
   what: ["source", "sensitivity", "maxSize", "whole", "clip", "where", "highlights", "count", "depth", "layers", "spacing", "style", "place", "srcX", "srcY",
@@ -2319,7 +2322,7 @@ function groupHere(def: BehaviourDef, p: ParamDef): ParamGroup {
 
 export const BEHAVIOURS: BehaviourDef[] = DEFS.map((def) => ({
   ...def,
-  params: [...def.params, ...(EFFECTS.has(def.id) ? [beneath] : [])].map((p) => ({ ...p, group: groupHere(def, p) })),
+  params: [...def.params, ...(readsBelow(def.id) ? [beneath] : [])].map((p) => ({ ...p, group: groupHere(def, p) })),
 }));
 
 const BY_ID = new Map(BEHAVIOURS.map((b) => [b.id, b]));

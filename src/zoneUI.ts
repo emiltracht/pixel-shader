@@ -177,7 +177,8 @@ export function colourSlots(zone: Zone): ColourSlot[] {
   const out: ColourSlot[] = [];
   const more = (id: string, label: string, auto: string) => out.push({ id, label, hex: zone.colors?.[id] ?? auto, set: !!zone.colors?.[id] });
   const main = usesColour(zone), own = hexToPacked(zone.color);
-  if (main) out.push({ id: "main", label: MAIN_LABEL[zone.behaviour] ?? (LIGHT_MODES.includes(zone.behaviour) ? "Light" : "Colour"), hex: zone.color, set: true });
+  const far = (zone.behaviour === "rain" || zone.behaviour === "snow") && P("depth") > 0 && P("layers") > 1;
+  if (main) out.push({ id: "main", label: far ? "Near" : MAIN_LABEL[zone.behaviour] ?? (LIGHT_MODES.includes(zone.behaviour) ? "Light" : "Colour"), hex: zone.color, set: true });
   /** A few colours, one after another: those picked, and the next to pick. */
   const few = () => {
     const ids = ["c2", "c3", "c4"], next = ids.find((id) => !zone.colors?.[id]);
@@ -187,7 +188,7 @@ export function colourSlots(zone: Zone): ColourSlot[] {
   };
   switch (zone.behaviour) {
     case "rain": case "snow":
-      if (main && P("depth") > 0 && P("layers") > 1) more("far", "Far", P("shaded") === 1 ? packedToHex(darkerShade(own)) : zone.color);
+      if (main && far) more("far", "Far", P("shaded") === 1 ? packedToHex(darkerShade(own)) : zone.color);
       break;
     case "falling":
       if (main) few();

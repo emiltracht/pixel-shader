@@ -20,20 +20,21 @@ import { stateOf } from "../src/engine/modes";
 import { passOrder, renderFrame } from "../src/engine/render";
 import { compile, curveAt, envFor, graphForMode, isMover, loopNoise, nodeFn, readsOnePlace, retime, setFrames, setSignals, socketsOf, type Place, type SceneSignal, type SNode, type ZoneGraph } from "../src/engine/sockets";
 import type { BehaviourId, PixelImage, Zone } from "../src/engine/types";
-import { A, SPEED_REF, cycles, luma, pack as P, rng } from "../src/engine/util";
+import { A, SPEED_REF, cycles, hexToPacked, luma, pack as P, rng } from "../src/engine/util";
 import { waveField } from "../src/engine/wave";
 import { cloneFx, packFx } from "../src/fx";
 import { detectUpscale, encodedSize, upscale } from "../src/io";
 import { isGroup, layerMotion, matchArt } from "../src/layers";
 import { ADDED_PARAMS, DEFAULT_CHANGES, DEFAULTS_REV, packedFx, rle, sanitize, sanitizeSettings, storedSettings, unpackedFx, unrle, upgradeOf } from "../src/persist";
 import { ALL_PRESETS } from "../src/presets";
-import { compiledFor, flatten, latestDrawn, layerStack, previewFrame, renderAllFrames, renderComposite } from "../src/runtime";
+import { artFrame, belowOf, compiledFor, exportFrames, flatten, latestDrawn, layerStack, previewFrame, renderAllFrames, renderComposite, shapeAt } from "../src/runtime";
 import { makeSampleDoc } from "../src/sample";
 import { lassoIndices } from "../src/selection";
 import { objectAt } from "../src/smartSelect";
 import { singleLayer, useStore, zoneCounts, type Doc } from "../src/store";
 import { usePrefs } from "../src/shortcuts";
 import { suggestModes } from "../src/suggest";
+import { canColour, colourSlots, usesColour, withColour, withShape, withoutColour, withoutShape } from "../src/zoneUI";
 
 const SHARDS = Math.max(1, Number(process.env.SHARDS) || 1);
 const SHARD = Number(process.env.SHARD) || 0;
@@ -1846,6 +1847,66 @@ block("layers", 25, [], () => {
 });
 
 // Robustness: zones before they're painted, scratch left from a bigger picture, a smaller Breathe drawn first.
+block("colours, shapes and layers below", 900, ["colour", "beneath", "rain", "snow", "stars", "falling", "drip", "smoke", "fire", "glow", "particles", "lean"], () => {
+  const W = 48, H = 40, all = ones(W * H);
+  const sky = image(W, H, (_, y) => (y < 14 ? 0xff532b1d : 0xff6f3629));
+  const hill = image(W, H, (x, y) => (y > 30 ? 0xff64b738 : (x - 12) ** 2 + (y - 8) ** 2 < 6 ? 0xff75cdff : x > 24 && x < 34 && y > 18 ? 0xff533eb1 : 0));
+  const nothing = image(W, H, () => 0);
+  const PICK = "#ff00ff", MAGENTA = hexToPacked(PICK);
+  // A picked colour is what the mode then draws in, whatever it was set to.
+  const missed: string[] = [];
+  for (const b of ["rain", "snow", "stars", "falling", "drip", "smoke", "fire", "glow", "particles"] as BehaviourId[]) {
+    const z = zoneOf(b, b === "stars" || b === "rain" || b === "snow" ? { source: 1 } : b === "falling" ? { source: 2 } : b === "glow" ? { fade: 2 } : {});
+    if (!canColour(z)) { missed.push(`${b}: can't`); continue; }
+    const to = { ...z, ...withColour(z, "main", PICK) };
+    const area = b === "glow" ? Uint8Array.from(hill.data, (c, i) => Number(A(c) > 0 && i < 20 * W)) : all;
+    if (!usesColour(to) || colourSlots(to)[0]?.hex !== PICK) missed.push(`${b}: doesn't use it`);
+    if (!frames(hill, area, to, evenly(12)).some((f) => f.includes(MAGENTA))) missed.push(`${b}: isn't drawn`);
+    const extra = colourSlots(to).find((s) => s.id !== "main");
+    if (!extra) continue;
+    const both = { ...to, ...withColour(to, extra.id, "#00ff00") };
+    if (!colourSlots(both).find((s) => s.id === extra.id)?.set || colourSlots({ ...both, ...withoutColour(both, extra.id) }).find((s) => s.id === extra.id)?.set) missed.push(`${b}: ${extra.id}`);
+  }
+  check("a picked colour is drawn", !missed.length, missed.join(", "));
+
+  const doc: Doc = {
+    ...singleLayer(), image: nothing, imageName: "t", nativeScale: 1, labels: new Uint8Array(W * H), fx: { 1: all.slice() }, pieces: new Uint8Array(W * H),
+    zones: [zoneOf("rain", { source: 1, colours: 2, count: 200 }, { color: PICK })], settings: { loopSeconds: 2, fps: 8 },
+    layers: [{ id: "sky", name: "Sky", visible: true }, { id: "hill", name: "Hill", visible: true }, { id: "fx", name: "FX", visible: true }] as Doc["layers"], activeLayer: "fx",
+    others: Object.fromEntries([["sky", sky], ["hill", hill]].map(([id, img]) => [id, { image: img as PixelImage, labels: new Uint8Array(W * H), fx: {}, pieces: new Uint8Array(W * H), zones: [], selectedZoneId: null, version: 1 }])),
+  } as Doc;
+  const rained = renderAllFrames(doc, 1)[3], picked = artFrame(doc, 1, 3, true).data;
+  check("colours are picked from every layer, not from the effects", same(picked, flatten(doc)) && rained.includes(MAGENTA) && picked[20 * W + 28] === 0xff533eb1);
+  const moon = shapeAt(doc, 1, 12, 8, 0, true), z = doc.zones[0];
+  const shaped = moon && { ...z, ...withShape(z, moon) };
+  check("shapes are picked from every layer", !!moon && moon.data.includes(0xff75cdff) && shaped!.params.shape === 3 && !colourSlots(shaped!).length && withoutShape(shaped!, 0).params.shape === 0);
+
+  // On an empty layer, effects work with what's below, in the picture and in exports.
+  const off: string[] = [];
+  for (const b of ["light", "relight", "shine", "sparkle", "drip"] as BehaviourId[]) {
+    const whole = getBehaviour(b).params.some((p) => p.id === "whole") ? { whole: 1 } : {};
+    const on: Doc = { ...doc, zones: [zoneOf(b, whole)] }, was: Doc = { ...doc, zones: [zoneOf(b, { ...whole, beneath: 0 })] };
+    const shown = renderAllFrames(on, 1), plain = flatten(on);
+    if (!shown.some((f) => !same(f, plain))) off.push(`${b}: does nothing`);
+    if (b === "light" && renderAllFrames(was, 1).some((f) => !same(f, plain))) off.push(`${b}: an old zone changed`);
+    const info = on.layers[2];
+    const { art } = exportFrames(on, 1, on.settings, false, null, undefined, undefined, { info, below: belowOf(on, 1, info) });
+    if (!art.every((a, f) => a.every((c, i) => (A(c) ? composite(plain[i], c, "normal") : plain[i]) === shown[f][i]))) off.push(`${b}: the export differs`);
+  }
+  check("effects on an empty layer read the layers below", !off.length, off.join(", "));
+
+  // Leaning one way only leans that way: the top of a post never goes to the other side.
+  const post = image(21, 24, (x, y) => (x >= 9 && x < 12 && y > 3 ? 0xff4a8bc5 : 0));
+  const sides = [0, 1, 2].map((toward) => {
+    let left = 0, right = 0;
+    for (const f of frames(post, Uint8Array.from(post.data, (c) => Number(A(c) > 0)), zoneOf("lean", { strength: 4, toward, whole: 0 }), evenly(24))) {
+      for (let y = 4; y < 8; y++) for (let x = 0; x < 21; x++) if (A(f[y * 21 + x])) left = Math.max(left, 9 - x), right = Math.max(right, x - 11);
+    }
+    return [left, right];
+  });
+  check("lean: both ways, or one", sides[0][0] > 0 && sides[0][1] > 0 && (sides[1][0] === 0) !== (sides[1][1] === 0) && (sides[2][0] === 0) !== (sides[2][1] === 0) && (sides[1][0] === 0) !== (sides[2][0] === 0), JSON.stringify(sides));
+});
+
 block("robust", 23, [], () => {
   const empty = zoneOf("water", {}, { seed: 1 });
   let drawsNothing = false;
