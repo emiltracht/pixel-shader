@@ -1,4 +1,4 @@
 User-agent: *
 Allow: /
 
-Sitemap: https://pixel-shader.com/sitemap.xml
+Sitemap: https://www.pixel-shader.com/sitemap.xml

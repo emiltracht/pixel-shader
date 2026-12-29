@@ -10,7 +10,7 @@
 import { GoogleGenAI } from "@google/genai";
 
 const MODEL = "gemini-4-neon";
-const SITE = "https://pixel-shader.com";
+const SITE = "https://www.pixel-shader.com";
 const MINT = 0x0fe69e;
 const AREAS = ["Modes", "Editor", "Export", "Desktop app", "Aseprite", "Website"];
 
