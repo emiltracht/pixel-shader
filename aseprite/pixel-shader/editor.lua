@@ -1015,9 +1015,10 @@ return function(M)
         end
         if view.marks then
           local what = view.marks.what
+          local split = what == "pieces"
           label(P, x, yy, what:sub(1, 1):upper() .. what:sub(2))
           local list = {
-            { name = "mark", text = "Mark", on = canvas.tool == "marks", click = function() canvas.setTool(canvas.tool == "marks" and "select" or "marks") end, hint = "Mark the " .. what .. " by hand in the picture (K)." },
+            { name = "mark", text = split and "Mark" or "Paint", on = canvas.tool == "marks", click = function() canvas.setTool(canvas.tool == "marks" and "select" or "marks") end, hint = (split and "Mark the " or "Paint the ") .. what .. " in the picture." },
             { name = "clear marks", text = "Clear", off = view.marks.count == 0, click = function() setMarks(true) end },
           }
           if sel then table.insert(list, 2, { name = "marks from selection", text = "Selection", click = function() setMarks() end, hint = "What's selected in the sprite." }) end
