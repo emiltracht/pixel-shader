@@ -178,7 +178,6 @@ jobs:
           # Not the uninstaller NSIS leaves next to the installer.
           path: |
             desktop/dist/*.dmg
-            desktop/dist/*.zip
             desktop/dist/*.exe
             !desktop/dist/*__uninstaller*.exe
             desktop/dist/*.AppImage

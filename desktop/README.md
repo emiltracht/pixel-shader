@@ -10,7 +10,7 @@ npm ci
 npm run start   # builds the app into web/, then opens it
 npm test        # the relay, and the extension's link.lua in a fake Aseprite (fengari)
 npm run e2e     # the real app, with this script playing Aseprite (no display: xvfb-run -a npm run e2e)
-npm run dist    # installers into dist/: dmg (and a zip for updates) on macOS, universal; nsis on Windows; AppImage on Linux (unsigned)
+npm run dist    # installers into dist/: dmg on macOS, universal; nsis on Windows; AppImage on Linux (unsigned)
 ```
 
 `npm run dist` needs the website's relay (`VITE_RELAY_URL=https://…` in the
@@ -129,8 +129,9 @@ update downloads in the background, installs on quit, and the header offers
 *Restart to update* (or *Download update*, if installing fails or the
 download was deleted since: that version then stays on *Download update*, and
 isn't installed on quit). macOS needs a
-signed app for that, so there the header offers *Download update*, which opens
-the release page. Since that means downloading the app again, the Mac app
+signed app for that (and a `zip` target next to the `dmg`), so there the
+header offers *Download update*, which opens the release page. Since that
+means downloading the app again, the Mac app
 offers a patch release only once the running build is a week old, and a new
 minor or major version right away (`updates.mjs`; the build's date is in
 `web/build.json`). The AppImage's name has no version, so an update replaces
