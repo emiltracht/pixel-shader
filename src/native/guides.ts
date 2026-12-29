@@ -4,6 +4,7 @@ import { trackValue, zoneAt, zoneTracks } from "../engine/keys";
 import { stateOf } from "../engine/modes";
 import { smokeMouth } from "../engine/smoke";
 import { frameCount, type BehaviourId, type Zone } from "../engine/types";
+import { spotOf, spotShare } from "../overlay";
 import { compiledZones } from "../runtime";
 import { change, commit, zoneOf, type Session } from "./session";
 import { putKey } from "./tracks";
@@ -11,12 +12,12 @@ import { putKey } from "./tracks";
 /**
  * Handles on the canvas for settings that are places: Relight's lamp, where
  * smoke and particles come out, the line Breathe stretches at, the middle of
- * Wandering light. In canvas pixels; (0, 0) is the middle of the first one.
+ * Wandering light, the opening of Light shafts, a placed pivot. In canvas pixels; (0, 0) is the middle of the first one.
  */
 
 interface Guides {
-  /** `along`: one that slides on a line, as its direction and how far it goes back and ahead from here. */
-  handles: { id: string; x: number; y: number; label: string; along?: number[] }[];
+  /** `along`: one that slides on a line, as its direction and how far it goes back and ahead from here. `free`: it can leave the canvas. */
+  handles: { id: string; x: number; y: number; label: string; along?: number[]; free?: boolean }[];
   /** x0, y0, x1, y1 of each line. */
   lines: number[];
   /** Arrows from a place on: x, y, degrees (90: up). */
@@ -99,7 +100,12 @@ export function guides(s: Session, f: number): Guides | null {
     g.lines.push(x0, y0, x1, y1);
     const long = Math.max(1, ax.tMax - ax.tMin);
     g.handles.push({ id: "pivot", x: x1, y: y1, label: "stretch", along: [ax.ax, ax.ay, P("pivot") * long, (1 - P("pivot")) * long] });
-  } else return null;
+  } else {
+    const spot = spotOf(zone, img, zone.behaviour === "rays" ? compiled(s, zone.id) : undefined);
+    if (!spot) return null;
+    const { x0, y0, x1, y1 } = spot.box;
+    g.handles.push({ id: "spot", x: x0 + P(spot.x) * (x1 - x0), y: y0 + P(spot.y) * (y1 - y0), label: spot.label, ...(spot.min < 0 ? { free: true } : {}) });
+  }
   return g;
 }
 
@@ -125,6 +131,11 @@ export function dragGuide(s: Session, handle: string, x: number, y: number, f: n
   if (handle === "pivot") {
     const ax = compiled(s, zone.id)?.axis;
     if (ax) put({ pivot: round(Math.min(1, Math.max(0, (x * ax.ax + y * ax.ay + 0.5 - ax.tMin) / Math.max(1, ax.tMax - ax.tMin)))) });
+    return;
+  }
+  if (handle === "spot") {
+    const spot = spotOf(zone, img, zone.behaviour === "rays" ? compiled(s, zone.id) : undefined);
+    if (spot) put({ [spot.x]: spotShare(spot, x, spot.box.x0, spot.box.x1), [spot.y]: spotShare(spot, y, spot.box.y0, spot.box.y1) });
     return;
   }
   if (handle === "centre") {

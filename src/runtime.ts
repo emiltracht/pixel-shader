@@ -4,7 +4,7 @@ import type { FromWorker, ToWorker } from "./compileWorker";
 import { CARRIERS, clipBase, getBehaviour, param, soloGroup, stackBases, stackRiders } from "./engine/behaviours";
 import { renderFrame } from "./engine/render";
 import { setLightScene } from "./engine/precip";
-import type { PixelImage, Zone } from "./engine/types";
+import type { PixelImage, Stamp, Zone } from "./engine/types";
 import { frameCount } from "./engine/types";
 import {
   clipTo, drawFrame, drawOver, flattenStill, hasSnow, insideAt, lift as liftPixel, sceneOf, sceneSockets as socketsFor, stackLayers, stillKey,
@@ -14,6 +14,8 @@ import { composite } from "./engine/blend";
 import type { FromRender, SnapshotDesc, ToRender } from "./renderWorker";
 import { fxOf } from "./fx";
 import { hasMotion, indexLayers, isGroup, isShown, mergedParent, opacityOf, type LayerIndex } from "./layers";
+import { pickStamp } from "./engine/stars";
+import { celAt } from "./artFrames";
 import { effectOnly, isOverlay, type Doc, type LayerData, type LayerInfo } from "./store";
 
 /**
@@ -850,6 +852,27 @@ export function renderComposite(doc: Doc, labelsVersion: number, ph: number, out
   const scene = frameScene(doc.settings);
   socketsFor(scene);
   drawFrame(frameLayers(stack, opts), scene, ph, out, !!opts.original);
+}
+
+/** The picture on a frame without the effects drawn over it: what colours are picked from, on any layer. */
+export function artFrame(doc: Doc, labelsVersion: number, frame: number, sync = false): PixelImage {
+  const { w, h } = doc.image!;
+  const data = new Uint32Array(w * h);
+  // Hidden, not left out: what's compiled for them stays.
+  const bare = (zones: Zone[]) => zones.map((z) => (isOverlay(z.behaviour) ? { ...z, visible: false } : z));
+  const others: Doc["others"] = {};
+  for (const [id, d] of Object.entries(doc.others)) others[id] = { ...d, zones: bare(d.zones) };
+  renderComposite({ ...doc, zones: bare(doc.zones), others }, labelsVersion, frame / frameCount(doc.settings), data, { sync });
+  return { w, h, data };
+}
+
+/** A small shape at (x, y) in the art: on the topmost layer with something there, or else in the picture as a whole. */
+export function shapeAt(doc: Doc, labelsVersion: number, x: number, y: number, frame: number, sync = false): Stamp | null {
+  const { w, h } = doc.image!;
+  if (x < 0 || y < 0 || x >= w || y >= h) return null;
+  const pictures = allLayers(layerStack(doc, labelsVersion)).map((l) => celAt(doc.art, l.info.id, l.data.image, frame));
+  const top = pictures.findLast((p) => p.data[y * w + x] >>> 24 > 0);
+  return (top && pickStamp(top, x, y)) || pickStamp(artFrame(doc, labelsVersion, frame, sync), x, y);
 }
 
 /** What a frame needs from the scene settings. */

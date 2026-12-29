@@ -20,6 +20,7 @@ import { Button, IconButton, Popover, Segmented, Slider, Tip, cn, useSize } from
 import { DownloadIcon } from "../ui/icons";
 import { Diamond, KeyButton, NumberField, expandZone, flip, near, useFolds } from "./Keyframes";
 import { LoopTiming, frameLabels } from "./StageChrome";
+import { BlendSelect } from "./LookFields";
 import { LayerMenu, LayerRowMenu, useLayerGrouping } from "./LayersPanel";
 import { BehaviourPicker, focusStage } from "./ZonesPanel";
 
@@ -1015,17 +1016,7 @@ function Props({ what, at, onClose, name, blend, opacity, mixes, set }: {
               <>
                 <label className="flex items-center gap-3 text-mini text-soft">
                   <span className="w-12 shrink-0">Mode</span>
-                  <span className="relative flex min-w-0 flex-1 items-center text-fg">
-                    <select
-                      aria-label={`Blend mode of ${name}`}
-                      value={blend ?? "normal"}
-                      onChange={(e) => set({ blend: e.target.value as BlendMode })}
-                      className="h-7 w-full min-w-0 cursor-pointer appearance-none border border-edge-strong bg-void pr-6 pl-2 text-mini text-inherit outline-none hover:border-faint focus-visible:border-accent/70"
-                    >
-                      {BLEND_MODES.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
-                    </select>
-                    <span aria-hidden className="pointer-events-none absolute right-1.5 flex text-muted"><ChevronIcon /></span>
-                  </span>
+                  <BlendSelect name={name} value={blend} onChange={(b) => set({ blend: b })} />
                 </label>
                 <div>
                   <div>

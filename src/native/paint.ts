@@ -1,15 +1,16 @@
 import { celAt } from "../artFrames";
 import { getBehaviour, isClipped, isWholeLayer, markedPaint, param, zoneColor } from "../engine/behaviours";
-import { pickStamp } from "../engine/stars";
-import type { BehaviourId, PixelImage, Zone } from "../engine/types";
+import { frameCount, type BehaviourId, type PixelImage, type Zone } from "../engine/types";
 import { packedToHex } from "../engine/util";
 import { fxPlane } from "../fx";
 import { edgeRuns, hsl, markHue, paintPieces } from "../overlay";
-import { compiledFor } from "../runtime";
+import { artFrame, compiledFor, renderComposite, shapeAt } from "../runtime";
 import { brushOffsets, lassoIndices, magicWand, rectIndices, strokeIndices } from "../selection";
 import { objectAt } from "../smartSelect";
 import { dropMarks, isOverlay, moverAt } from "../store";
+import { shapeSetting, withColour, withShape, withoutShape } from "../zoneUI";
 import { areaOf, change, commit, zoneOf, type Picked, type Session } from "./session";
+import { seen } from "./tree";
 
 /**
  * Drawing on the window's canvas: a zone's area, the pieces it splits into,
@@ -286,30 +287,31 @@ export function wand(s: Session, x: number, y: number, f: number, object: boolea
   return object ? objectAt(img, x, y, tolerance < 0 ? null : tolerance).pixels : magicWand(img, x, y, tolerance, touching);
 }
 
-/** The zone's colour from the art. Returns why not, or nothing. */
-export function pickColour(s: Session, id: number, x: number, y: number, f: number): string | undefined {
-  const img = artOf(s, f), zone = zoneOf(s, id);
-  if (!zone || x < 0 || y < 0 || x >= img.w || y >= img.h) return "";
-  const c = img.data[y * img.w + x];
-  if (c >>> 24 === 0) return "That pixel is transparent. Pick a coloured one.";
-  // A particle emitter in the art's colours takes the picked one.
-  const own = zone.behaviour === "particles" && param(zone.params, getBehaviour("particles"), "style") === 1;
+/** One of the zone's colours from the art, on any layer; with `shown`, with the effects on it. Returns why not, or nothing. */
+export function pickColour(s: Session, id: number, slot: string, x: number, y: number, f: number, shown = false): string | undefined {
+  const { w, h } = s.doc.image!, zone = zoneOf(s, id), doc = seen(s);
+  if (!zone || x < 0 || y < 0 || x >= w || y >= h) return "";
+  let c = shown ? 0 : artFrame(doc, s.version, f, true).data[y * w + x];
+  // Nothing of the art's there: the colour as it shows.
+  if (c >>> 24 === 0) {
+    const out = new Uint32Array(w * h);
+    renderComposite(doc, s.version, f / frameCount(doc.settings), out, { sync: true });
+    c = out[y * w + x];
+  }
+  if (c >>> 24 === 0) return "Nothing there to pick a colour from.";
   commit(s);
-  change(s, id, (z) => ({ ...z, color: packedToHex(c), params: own ? { ...z.params, colours: 1 } : z.params }));
+  change(s, id, (z) => ({ ...z, ...withColour(z, slot, packedToHex(c)) }));
   return undefined;
 }
 
-/** A small shape from the art for Stars, Rain and Snow to scatter. Returns why not, or nothing. */
+/** A small shape from the art, on any layer, for the zone to draw. Returns why not, or nothing. */
 export function addShape(s: Session, id: number, x: number, y: number, f: number): string | undefined {
   const zone = zoneOf(s, id);
   if (!zone) return "";
-  const stamp = pickStamp(artOf(s, f), x, y);
-  if (!stamp) {
-    const what = zone.behaviour === "rain" ? "a raindrop" : zone.behaviour === "snow" ? "a snowflake" : "a star";
-    return `Click right on ${what}: a small shape that stands out from what's around it.`;
-  }
+  const stamp = shapeAt(seen(s), s.version, x, y, f, true);
+  if (!stamp) return `Click right on ${shapeSetting(zone)?.what ?? "a small shape"}: a small shape that stands out from what's around it.`;
   commit(s);
-  change(s, id, (z) => ({ ...z, stamps: [...(z.stamps ?? []), stamp].slice(-6), params: { ...z.params, source: 1, shape: 3 } }));
+  change(s, id, (z) => ({ ...z, ...withShape(z, stamp) }));
   return undefined;
 }
 
@@ -317,9 +319,7 @@ export function dropShape(s: Session, id: number, k: number) {
   const zone = zoneOf(s, id);
   if (!zone?.stamps?.[k]) return;
   commit(s);
-  const stamps = zone.stamps.filter((_, i) => i !== k);
-  const first = getBehaviour(zone.behaviour).params.find((p) => p.id === "shape")?.default ?? 0;
-  change(s, id, (z) => ({ ...z, stamps, params: stamps.length ? z.params : { ...z.params, shape: first } }));
+  change(s, id, (z) => ({ ...z, ...withoutShape(z, k) }));
 }
 
 // ---- what the canvas shows over the art ------------------------------------------------

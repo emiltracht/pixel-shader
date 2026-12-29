@@ -29,6 +29,8 @@ import { isAse, parseAse } from "./ase";
 import { aseToDoc } from "./bridge/convert";
 import { useStore, ZOOM_STEP, type Tool } from "./store";
 import { useTheme } from "./theme";
+import { canColour } from "./zoneUI";
+import { getBehaviour } from "./engine/behaviours";
 import { actionFor, baseKey, usePrefs, type ActionId } from "./shortcuts";
 import { FolderIcon, RedoIcon, SaveIcon, SettingsIcon, UndoIcon, DownloadIcon } from "./ui/icons";
 import { SettingsDialog } from "./components/Settings";
@@ -628,7 +630,7 @@ function useHotkeys(fileInput: React.RefObject<HTMLInputElement | null>) {
           return s.set({ compare: true });
         }
         if (s.tool === "hand") return;
-        const prev = s.tool === "picker" ? "view" : s.tool;
+        const prev = s.tool;
         held.set(key, () => useStore.getState().tool === "hand" && useStore.getState().setTool(prev));
         return s.setTool("hand");
       }
@@ -693,9 +695,10 @@ function perform(id: ActionId, open: () => void) {
   switch (id) {
     case "tool.picker": {
       const z = s.zones.find((zz) => zz.id === s.selectedZoneId);
-      if (z?.behaviour !== "particles" && z?.behaviour !== "smoke" && z?.behaviour !== "stars" && z?.behaviour !== "rain" && z?.behaviour !== "snow" && z?.behaviour !== "drip") return s.notify("The eyedropper picks a particle, smoke, star, rain, snow or drip colour. Select one of those zones first");
-      s.setTool("picker");
-      return s.set({ pickingFor: z.id, pickMode: "colour" });
+      if (s.tool === "picker") return s.stopPick();
+      if (!z) return s.notify("Select a zone first: the eyedropper picks its colour");
+      if (!canColour(z)) return s.notify(`${getBehaviour(z.behaviour).label} keeps the art's colours here`);
+      return s.startPick(z.id, "colour");
     }
     case "brush.smaller":
       return s.setBrushSize(s.brushSize - 1);
@@ -730,6 +733,7 @@ function perform(id: ActionId, open: () => void) {
     case "deselect":
       if (s.pickerOpen) return s.set({ pickerOpen: false });
       if (s.solo) return s.set({ solo: null });
+      if (s.tool === "picker") return s.stopPick();
       if (s.tool !== "view") return s.setTool("view");
       return s.selectZone(null);
   }

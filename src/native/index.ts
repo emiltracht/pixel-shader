@@ -10,7 +10,7 @@ import { hasMotion, indexLayers, isGroup, mergedParent, depthOf } from "../layer
 import { ALL_PRESETS, PRESETS } from "../presets";
 import { compiledZones, renderComposite } from "../runtime";
 import { defaultColour, dropMarks, effectOnly, handDrawn, isOverlay, nextZoneId, releaseOrphans, zoneName } from "../store";
-import { GROUPS, GROUP_ORDER, formatValue, groupOf, groupTitle, usesColour } from "../zoneUI";
+import { GROUPS, GROUP_ORDER, formatValue, groupOf, groupTitle, canColour, colourSlots, wantsShapes, withColour, withoutColour } from "../zoneUI";
 import { pixelsOf } from "./paint";
 import { areaSize, change, commit, zoneOf, type Picked, type Session } from "./session";
 import { clipTo, putKey, setClipTo } from "./tracks";
@@ -167,6 +167,7 @@ export function setMode(s: Session, id: number, behaviour: BehaviourId, presetId
     ...z, behaviour, name: auto ? zoneName(s.doc.zones.filter((o) => o.id !== id), behaviour, preset?.label) : z.name, preset: preset?.id,
     params: { ...defaultParams(behaviour), ...preset?.params },
     keys: behaviour === z.behaviour ? z.keys : undefined,
+    colors: behaviour === z.behaviour ? z.colors : undefined,
     graph: graphForMode(z.graph, z.behaviour, behaviour),
     opacity: isOverlay(behaviour) ? z.opacity : undefined,
     blend: isOverlay(behaviour) ? z.blend : undefined,
@@ -246,9 +247,10 @@ export function setParam(s: Session, id: number, key: string, value: number, f =
   change(s, id, (z) => ({ ...z, params: { ...z.params, [key]: value } }));
 }
 
-export function setColour(s: Session, id: number, color: string) {
-  commit(s, `colour:${id}`);
-  change(s, id, (z) => ({ ...z, color }));
+/** One of the zone's colours (see colourSlots); "" leaves it to be worked out. */
+export function setColour(s: Session, id: number, slot: string, color: string) {
+  commit(s, `colour:${id}:${slot}`);
+  change(s, id, (z) => ({ ...z, ...(color ? withColour(z, slot, color) : withoutColour(z, slot)) }));
 }
 
 /** How strongly an effect shows (0 to 255), and how it mixes with what's below. */
@@ -365,17 +367,13 @@ export function zoneInfo(s: Session) {
   const zone = zoneOf(s, s.zone);
   if (!zone) return null;
   const def = getBehaviour(zone.behaviour);
-  const scatters = zone.behaviour === "stars" || zone.behaviour === "rain" || zone.behaviour === "snow";
-  const colours = param(zone.params, def, "colours") === 2 && param(zone.params, def, "source") === 1;
   return {
     id: zone.id, name: zone.name, visible: zone.visible, mode: zone.behaviour, preset: zone.preset ?? "", label: def.label, blurb: def.blurb, tip: def.tip, icon: def.icon,
     pixels: areaSize(s, zone), whole: isWholeLayer(zone),
     mix: isOverlay(zone.behaviour) ? { opacity: zone.opacity ?? 255, blend: (zone.blend ?? "normal") as string } : null,
-    // Stars, Rain and Snow scatter shapes picked from the art.
-    shapes: scatters && param(zone.params, def, "source") === 1
-      ? (zone.stamps ?? []).map((t) => ({ w: t.w, h: t.h, data: Uint32Array.from(t.data, (c) => c >>> 0) })) : null,
-    colour: usesColour(zone, def) || ((zone.behaviour === "rain" || zone.behaviour === "snow") && colours) ||
-      (zone.behaviour === "stars" && param(zone.params, def, "source") === 1) ? zone.color : "",
+    // Set to draw shapes picked from the art: those there are.
+    shapes: wantsShapes(zone) ? (zone.stamps ?? []).map((t) => ({ w: t.w, h: t.h, data: Uint32Array.from(t.data, (c) => c >>> 0) })) : null,
+    colours: colourSlots(zone), canColour: canColour(zone),
   };
 }
 

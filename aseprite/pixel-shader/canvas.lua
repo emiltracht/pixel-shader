@@ -58,13 +58,13 @@ return function(M)
 
     function C.setTool(id)
       if C.tool == id then return end
-      C.tool, C.picking, aim = id, nil, nil
+      C.tool, C.picking, C.slot, aim = id, nil, nil, nil
       E.repaint()
     end
     -- The eyedropper: a colour for the zone, or shapes for it to scatter.
-    function C.pick(what)
-      if C.tool == "picker" and C.picking == what then return C.setTool("select") end
-      C.tool, C.picking, aim = "picker", what, nil
+    function C.pick(what, slot)
+      if C.tool == "picker" and C.picking == what and C.slot == slot then return C.setTool("select") end
+      C.tool, C.picking, C.slot, aim = "picker", what, slot, nil
       E.repaint()
     end
     function C.painting() return PAINTS[C.tool] == true end
@@ -328,8 +328,9 @@ return function(M)
             if why then E.say(why) return "still" end
           end)
         else
+          local slot, shown = C.slot or "main", ev.altKey == true
           E.change(nil, function()
-            local why = api.pickColour(S, info.id, x, y, f)
+            local why = api.pickColour(S, info.id, slot, x, y, f, shown)
             if why then if why ~= "" then E.say(why) end return "still" end
             C.setTool("select")
           end)
@@ -477,6 +478,8 @@ return function(M)
         local d = math.max(-back, math.min(ahead, (x - h.x) * ux + (y - h.y) * uy))
         mx, my = d * ux, d * uy
         h.along[3], h.along[4] = back + d, ahead - d
+      elseif h.free then
+        mx, my = x - h.x, y - h.y
       else
         mx, my = math.max(0, math.min(w - 1, x)) - h.x, math.max(0, math.min(hh - 1, y)) - h.y
       end
@@ -725,7 +728,7 @@ return function(M)
     -- True when the key was one of the canvas's.
     function C.key(ev)
       for _, t in ipairs(TOOLS) do if ev.code == t.key then C.setTool(t.id) return true end end
-      if ev.code == "KeyI" then if E.view().info and E.view().info.colour ~= "" then C.pick("colour") end
+      if ev.code == "KeyI" then if E.view().info and E.view().info.canColour then C.pick("colour", "main") end
       elseif ev.code == "KeyF" then C.fit()
       elseif ev.code == "KeyO" then C.masks = not C.masks
       elseif ev.code == "KeyP" then C.pieces = not C.pieces E.wake()

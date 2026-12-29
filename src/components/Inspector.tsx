@@ -1,22 +1,23 @@
 import { fpsText } from "../artFrames";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { BLEND_MODES } from "../engine/blend";
 import { kindColor } from "../ui/kind";
 import { KeyButton, useZoneNow } from "./Keyframes";
 import { keyable } from "../engine/keys";
 import { plugged, socketsOf } from "../engine/sockets";
 import { BOX, disconnect, openNodes, plugName } from "./nodesUI";
 import { CARRIERS, CLIP_BASES, canRide, clipBase, getBehaviour, isClipped, isWholeLayer, markedPaint, param, paramVisible, type BehaviourDef, type ParamDef } from "../engine/behaviours";
-import { frameCount, type Stamp, type Zone } from "../engine/types";
+import { frameCount, type Zone } from "../engine/types";
 import { stateOf } from "../engine/modes";
-import { pixelsToCanvas } from "../io";
 import { compiledZones, useCompileTick } from "../runtime";
 import { useShallow } from "zustand/react/shallow";
 import { usePrefs } from "../shortcuts";
-import { belowOf, hoverZone, selectedZone, unhoverList, stackBlock, useStore, zoneCounts } from "../store";
+import { belowOf, hoverZone, isOverlay, selectedZone, unhoverList, stackBlock, useStore, zoneCounts } from "../store";
 import { useFont } from "../theme";
-import { GROUP_ORDER, formatValue, groupOf, groupTitle, usesColour, type GroupId } from "../zoneUI";
+import { GROUP_ORDER, formatValue, groupOf, groupTitle, shapeSetting, wantsShapes, type GroupId } from "../zoneUI";
+import { ColourRows, MixRows, ShapePicker, usePalette } from "./LookFields";
 import {
-  ChevronIcon, CloseIcon, CopyIcon, DiceIcon, DotsIcon, DownIcon, NodesIcon, PickerIcon, ResetIcon, SoloIcon, StackIcon, TrashIcon, UpIcon,
+  ChevronIcon, CloseIcon, CopyIcon, DiceIcon, DotsIcon, DownIcon, NodesIcon, ResetIcon, SoloIcon, StackIcon, TrashIcon, UpIcon,
 } from "../ui/icons";
 import { AngleDial, Button, HintLabel, IconButton, Popover, Segmented, Slider, Tip, cn } from "../ui/primitives";
 import { Keys } from "../ui/keys";
@@ -75,7 +76,7 @@ function useOpenGroups() {
     }
   });
   // Folded at first except the main group, so the few sliders that matter most come first.
-  const isOpen = (g: GroupId) => open[g] ?? (g === "main" || g === "direction");
+  const isOpen = (g: GroupId) => open[g] ?? (g === "main" || g === "direction" || g === "look");
   const toggle = (g: GroupId) => {
     const next = { ...open, [g]: !isOpen(g) };
     setOpen(next);
@@ -111,6 +112,16 @@ function Group({ title, summary, changed, aside, open, onToggle, children }: { t
       {open && children && <div className="flex flex-col gap-2 px-5 pb-5">{children}</div>}
     </section>
   );
+}
+
+/** Settings that say where a mode's colours come from. */
+const COLOUR_PARAMS = new Set(["colours", "tint", "glintColours", "light"]);
+
+/** An effect's opacity and blend mode, when they were changed. */
+function mixSummary(zone: Zone) {
+  if (!isOverlay(zone.behaviour)) return "";
+  const { opacity, blend } = zone;
+  return [opacity !== undefined && opacity < 255 && `${Math.round(opacity / 2.55)}%`, blend && blend !== "normal" && BLEND_MODES.find((b) => b.id === blend)?.label.toLowerCase()].filter(Boolean).join(", ");
 }
 
 function MenuItem({ children, onClick, disabled, tone, className }: { children: ReactNode; onClick: () => void; disabled?: boolean; tone?: "danger"; className?: string }) {
@@ -161,7 +172,9 @@ function ZoneInspector({ zone }: { zone: Zone }) {
     const list = byGroup.get(g) ?? [];
     byGroup.set(g, p.id === "split" ? [p, ...list] : [...list, p]);
   }
-  const shown = GROUP_ORDER.filter((g) => byGroup.has(g));
+  // An effect always has a look: how strong it is, and how it mixes.
+  const mixes = isOverlay(zone.behaviour);
+  const shown = GROUP_ORDER.filter((g) => byGroup.has(g) || (g === "look" && mixes));
   const isSolo = s.solo === zone.id;
   const zoneIndex = v.zoneIndex;
   const stackOptions = stackTargets(v.zones, zone);
@@ -336,20 +349,24 @@ function ZoneInspector({ zone }: { zone: Zone }) {
         )}
 
         {shown.map((g, i) => {
-          const all = byGroup.get(g)!;
+          const all = byGroup.get(g) ?? [];
           // The angle sits in the direction's head, so it shows folded too.
           const dir = g === "direction" ? all.find((p) => p.id === "direction") : undefined;
           const ps = all.filter((p) => p !== dir);
           const aside = dir ? <span className="font-mono text-micro text-soft tabular-nums">{angleText(param(zone.params, def, "direction"))}</span> : undefined;
+          // The colours sit under the setting that says where they come from.
+          const colourAt = g === "look" ? ps.find((p) => COLOUR_PARAMS.has(p.id) || (p.id === "glow" && zone.behaviour === "dissolve")) : undefined;
           const rows = ps.map((p) => (
             <div key={p.id} className="flex flex-col gap-2">
               <ParamControl p={p} zone={zone} loopSeconds={loopSeconds} accent="var(--color-accent)" />
               {p.id === "split" && param(zone.params, def, "split") === 1 && <ManualSplit zone={zone} labelsVersion={v.labelsVersion} />}
               {p.id === markedPaint(zone.behaviour)?.param && param(zone.params, def, p.id) === markedPaint(zone.behaviour)!.value && <PaintedTree zone={zone} />}
+              {p.id === shapeSetting(zone)?.param && wantsShapes(zone) && <ShapePicker zone={zone} />}
+              {p === colourAt && <ColourRows zone={zone} />}
             </div>
           ));
           return (
-            <Group key={g} title={groupTitle(g, def)} summary={groupSummary(ps, zone, def, loopSeconds)} changed={ps.some((p) => p.kind !== "clip" && param(zone.params, def, p.id) !== p.default)} aside={aside} open={groups.isOpen(g)} onToggle={() => groups.toggle(g)}>
+            <Group key={g} title={groupTitle(g, def)} summary={[groupSummary(ps, zone, def, loopSeconds), g === "look" && mixSummary(zone)].filter(Boolean).join(", ")} changed={ps.some((p) => p.kind !== "clip" && param(zone.params, def, p.id) !== p.default) || (g === "look" && !!mixSummary(zone))} aside={aside} open={groups.isOpen(g)} onToggle={() => groups.toggle(g)}>
               {dir ? (
                 // The dial, and the wind's other settings beside it, or else quick directions.
                 <div className="flex items-center gap-3.5">
@@ -375,11 +392,14 @@ function ZoneInspector({ zone }: { zone: Zone }) {
                   )}
                 </div>
               ) : (
-                rows
+                <>
+                  {g === "look" && !colourAt && <ColourRows zone={zone} />}
+                  {rows}
+                  {g === "look" && mixes && <MixRows zone={zone} />}
+                </>
               )}
               {i === 0 && (
                 <>
-                  {usesColour(zone, def) && <ColorRow zone={zone} />}
                   {zone.behaviour === "stars" && <StarsPanel zone={zone} labelsVersion={v.labelsVersion} />}
                   {(zone.behaviour === "rain" || zone.behaviour === "snow") && <PrecipPanel zone={zone} labelsVersion={v.labelsVersion} />}
                 </>
@@ -655,17 +675,7 @@ function ClipControl({ p, zone }: { p: ParamDef; zone: Zone }) {
   );
 }
 
-const stampUrls = new WeakMap<object, string>();
-function stampUrl(st: Stamp) {
-  let url = stampUrls.get(st);
-  if (!url) {
-    url = pixelsToCanvas(Uint32Array.from(st.data, (x) => x >>> 0), st.w, st.h).toDataURL();
-    stampUrls.set(st, url);
-  }
-  return url;
-}
-
-/** Stars: how many there are, their colour, and shapes picked from the art. */
+/** Stars: how many were found in the art. */
 function StarsPanel({ zone, labelsVersion }: { zone: Zone; labelsVersion: number }) {
   const s = useStore.getState();
   const def = getBehaviour("stars");
@@ -673,8 +683,6 @@ function StarsPanel({ zone, labelsVersion }: { zone: Zone; labelsVersion: number
   const fromArt = source === 0;
   useCompileTick((t) => t.tick);
   const count = stateOf(compiledZones(s, labelsVersion).get(zone.id), "stars")?.count ?? 0;
-  const stamps = zone.stamps ?? [];
-  const picked = param(zone.params, def, "shape") === 3 && stamps.length > 0;
   return (
     <>
       {source === 2 ? (
@@ -689,63 +697,12 @@ function StarsPanel({ zone, labelsVersion }: { zone: Zone; labelsVersion: number
             ? `${count} star${count === 1 ? "" : "s"} found in the painted area.`
             : "No stars found in the painted area yet. Paint over the sky, raise Sensitivity, or switch to Scatter."}
         </p>
-      ) : (
-        <>
-          <StampPicker zone={zone} tip="Click stars (or any small shape) in your art to scatter copies of them, in their own colours." />
-          {!picked && <ColorRow zone={zone} />}
-          <p className="text-mini text-faint">{count} scattered. The dice in the header rerolls where they sit.</p>
-        </>
-      )}
+      ) : null}
     </>
   );
 }
 
-/** Shapes picked from the art (Stars, Rain, Snow): click one in the art to add it. */
-function StampPicker({ zone, tip }: { zone: Zone; tip: string }) {
-  const tool = useStore((st) => st.tool);
-  const pickMode = useStore((st) => st.pickMode);
-  const s = useStore.getState();
-  const stamps = zone.stamps ?? [];
-  const picking = tool === "picker" && pickMode === "stamp";
-  const shapeDefault = getBehaviour(zone.behaviour).params.find((p) => p.id === "shape")?.default ?? 0;
-  return (
-    <div>
-      <div className="mb-2 flex h-4 items-center">
-        <HintLabel label="Shapes from the art" hint={tip} />
-      </div>
-      <div className="flex flex-wrap items-center gap-1.5">
-        {stamps.map((st, i) => (
-          <button
-            key={i}
-            type="button"
-            title="Remove this shape"
-            aria-label="Remove this shape"
-            onClick={() => {
-              const next = stamps.filter((_, k) => k !== i);
-              s.updateZone(zone.id, { stamps: next, params: next.length ? zone.params : { ...zone.params, shape: shapeDefault } });
-            }}
-            className="group relative flex size-8 items-center justify-center border border-edge-strong hover:border-danger"
-          >
-            <img src={stampUrl(st)} alt="" className="pixelated" style={{ width: st.w * Math.max(1, Math.floor(26 / Math.max(st.w, st.h))), height: st.h * Math.max(1, Math.floor(26 / Math.max(st.w, st.h))) }} />
-          </button>
-        ))}
-        <Button
-          variant={picking ? "primary" : undefined}
-          onClick={() => {
-            if (picking) return s.setTool("view");
-            s.setTool("picker");
-            s.set({ pickingFor: zone.id, pickMode: "stamp" });
-          }}
-          className="h-8 px-2.5 text-mini"
-        >
-          <PickerIcon size={13} /> {picking ? "Done" : stamps.length ? "Pick another" : "Pick from art"}
-        </Button>
-      </div>
-    </div>
-  );
-}
-
-/** Rain and snow: how many drawn ones were found, shapes picked from the art, the colour. */
+/** Rain and snow: how many drawn ones were found. */
 function PrecipPanel({ zone, labelsVersion }: { zone: Zone; labelsVersion: number }) {
   const s = useStore.getState();
   const rain = zone.behaviour === "rain";
@@ -753,7 +710,6 @@ function PrecipPanel({ zone, labelsVersion }: { zone: Zone; labelsVersion: numbe
   const source = param(zone.params, def, "source");
   const count = stateOf(compiledZones(s, labelsVersion).get(zone.id), rain ? "rain" : "snow")?.count ?? 0;
   const what = rain ? "drop" : "flake";
-  const picked = param(zone.params, def, "shape") === 3 && (zone.stamps ?? []).length > 0;
   if (source === 2) {
     return (
       <p className={cn("text-mini leading-relaxed", count ? "text-muted" : "text-warn")}>
@@ -772,61 +728,7 @@ function PrecipPanel({ zone, labelsVersion }: { zone: Zone; labelsVersion: numbe
       </p>
     );
   }
-  return (
-    <>
-      <StampPicker zone={zone} tip={`Click ${rain ? "a raindrop" : "a snowflake"} (or any small shape) in your art to let copies of it fall, in their own colours.`} />
-      {!picked && param(zone.params, def, "colours") === 2 && <ColorRow zone={zone} />}
-    </>
-  );
-}
-
-function ColorRow({ zone }: { zone: Zone }) {
-  const tool = useStore((st) => st.tool);
-  const s = useStore.getState();
-  const picking = tool === "picker";
-  const swatches = ["#fff3a8", "#d9ff8c", "#ffffff", "#ffb36b", "#ff7a5c", "#9fe8ff", "#e6b8ff"];
-  return (
-    <div>
-      <div className="mb-2 flex h-4 items-center">
-        <HintLabel label="Colour" />
-      </div>
-      <div className="flex items-center gap-1.5">
-        <label className="relative size-7 shrink-0 overflow-hidden border border-edge-strong" style={{ background: zone.color }}>
-          <input
-            type="color"
-            value={zone.color}
-            onChange={(e) => s.updateZone(zone.id, { color: e.target.value }, `color:${zone.id}`)}
-            className="absolute inset-0 cursor-pointer opacity-0"
-            aria-label="Colour"
-          />
-        </label>
-        <Tip label="Pick from the art" action="tool.picker" side="top">
-          <button
-            type="button"
-            onClick={() => {
-              s.setTool(picking ? "view" : "picker");
-              if (!picking) s.set({ pickingFor: zone.id, pickMode: "colour" });
-            }}
-            className={cn("inline-flex size-7 items-center justify-center border transition-colors", picking ? "border-accent/50 bg-accent/8 text-accent" : "border-edge-strong text-muted hover:border-faint hover:text-fg")}
-            aria-label="Eyedropper"
-          >
-            <PickerIcon size={14} />
-          </button>
-        </Tip>
-        <span className="mx-0.5 h-5 w-px bg-edge" />
-        {swatches.map((c) => (
-          <button
-            key={c}
-            type="button"
-            onClick={() => s.updateZone(zone.id, { color: c })}
-            className={cn("size-5 border", zone.color.toLowerCase() === c ? "border-white" : "border-transparent hover:border-edge-strong")}
-            style={{ background: c }}
-            aria-label={`Use ${c}`}
-          />
-        ))}
-      </div>
-    </div>
-  );
+  return null;
 }
 
 function SceneInspector() {
@@ -894,24 +796,6 @@ function SceneInspector() {
       )}
     </div>
   );
-}
-
-/**
- * The art's own colours, the only ones motion ever uses (particles and light
- * excepted): a strip of swatches, most used first, with the count.
- */
-function usePalette() {
-  const image = useStore((s) => s.image)!;
-  const others = useStore((s) => s.others);
-  return useMemo(() => {
-    // Every layer's colours: the scene's palette, not just the selected layer's.
-    const n = new Map<number, number>();
-    for (const img of [image, ...Object.values(others).map((o) => o.image)]) {
-      const d = img.data;
-      for (let i = 0; i < d.length; i++) if (d[i] >>> 24 > 127) n.set(d[i] | 0xff000000, (n.get(d[i] | 0xff000000) ?? 0) + 1);
-    }
-    return [...n.entries()].sort((a, b) => b[1] - a[1]).map(([c]) => c);
-  }, [image, others]);
 }
 
 /** Loop and Palette under Scene: folded until opened, remembered. */
