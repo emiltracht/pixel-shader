@@ -1114,9 +1114,9 @@ export function exportFrames(
   /** The flattened picture lit snow reads its light from (lightScene). */
   scene: Uint32Array | null = null,
   /**
-   * Art animated by hand: its picture on each frame. `art` is then that
-   * drawing exactly, always; what an effect changes goes in `fx` or, where
-   * it leaves a pixel see-through, nowhere.
+   * Art animated by hand: its picture on each frame. With `lift`, `art` is
+   * that drawing exactly, always; what an effect changes goes in `fx` or,
+   * where it leaves a pixel see-through, nowhere.
    */
   cels?: PixelImage[],
   /** A group animated as one: its layers (insideOf), animated under its own zones. */
@@ -1169,8 +1169,6 @@ function layerFrames(d: LayerLike, version: number, settings: Doc["settings"], l
   }
   const group = inside && { image: d.image, inside: frameLayers(inside, { sync: true }) };
   const below = under && { layers: frameLayers(under, { sync: true }), out: new Uint32Array(w * h) };
-  // shortcut: a hand-drawn layer with a blend mode gets its effects lifted all the same (they mix a little differently in Aseprite); upgrade if users ask.
-  if (cels) lift = true;
   const fxZones = lift ? d.zones.filter((z) => z.visible && onFxLayer(z)) : [];
   const moving = fxZones.length ? d.zones.filter((z) => !fxZones.includes(z)) : d.zones;
   const art: Uint32Array[] = [];
@@ -1193,7 +1191,7 @@ function layerFrames(d: LayerLike, version: number, settings: Doc["settings"], l
     renderFrame(image, d.zones, compiled, f / n, full, settings.loopSeconds);
     clipTo(settings.clip, image, full);
     if (!fxZones.length) {
-      keep(f, cels ? image.data : full, null);
+      keep(f, cels && lift ? image.data : full, null);
       continue;
     }
     // The drawing is the art as it is (no copy); motion zones never play on it.

@@ -140,7 +140,8 @@ export function docToAse(doc: Doc, labelsVersion: number): AseOut {
     const got = dataOf(l.id);
     const inside = insideOf(doc, labelsVersion, l);
     if (!got || !(hasMotion(got.d) || inside?.some(moves))) return null;
-    const loop = exportFrames(got.d, got.version, doc.settings, isPlain(l), scene, doc.art?.cels[l.id], inside, undefined, underOf(doc, labelsVersion, l, got.d, inside), { info: l, below: belowOf(doc, labelsVersion, l) });
+    // shortcut: a hand-drawn layer with a blend mode gets its effects lifted all the same (they mix a little differently in Aseprite); upgrade if users ask.
+    const loop = exportFrames(got.d, got.version, doc.settings, isPlain(l) || !!doc.art?.cels[l.id], scene, doc.art?.cels[l.id], inside, undefined, underOf(doc, labelsVersion, l, got.d, inside), { info: l, below: belowOf(doc, labelsVersion, l) });
     return { art: pick(loop.art), fx: loop.fx && pick(loop.fx) };
   };
   const walk = (parent: string | undefined, level: number) => {

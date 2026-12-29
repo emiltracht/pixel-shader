@@ -2,7 +2,7 @@ import { create } from "zustand";
 import { loadTab } from "../persist";
 import { useStore } from "../store";
 import { useArtNotice } from "../artFrames";
-import { docToProject, docToResult, spriteToDoc, type CelInfo, type SpriteHeader } from "./convert";
+import { docToProject, docToResult, spriteToDoc, type CelAt, type CelInfo, type SpriteHeader } from "./convert";
 import { EXTENSION_URL, outdatedExtension } from "./extension";
 import { Channel, FROM_APP, FROM_ASEPRITE, decodeMessage, encodeMessage, fromBase64Url } from "./wire";
 import { count } from "../stats";
@@ -78,11 +78,13 @@ interface Saved {
   relay: string;
   tabId: string | null;
   spriteName: string;
-  cels: [string, { x: number; y: number; hash: number }][];
+  cels: [string, CelAt][];
   /** Version the extension reported with the sprite. */
   extension?: string;
   /** The extension writes effects on layers of their own. */
   fxLayers?: boolean;
+  /** The extension writes a layer's blend mode and opacity. */
+  layerMix?: boolean;
 }
 
 let ws: WebSocket | null = null;
@@ -114,7 +116,7 @@ function persist() {
   remember();
 }
 
-type Resume = Pick<Saved, "tabId" | "spriteName" | "cels" | "extension" | "fxLayers"> & { received: number; at: number };
+type Resume = Pick<Saved, "tabId" | "spriteName" | "cels" | "extension" | "fxLayers" | "layerMix"> & { received: number; at: number };
 
 /** The desktop app's entry for a session (RESUME_KEY), if any. */
 function resumed(sid: string): Resume | null {
@@ -129,10 +131,10 @@ function resumed(sid: string): Resume | null {
 
 function remember() {
   if (!DESKTOP || !saved) return;
-  const { sid, tabId, spriteName, cels, extension, fxLayers } = saved;
+  const { sid, tabId, spriteName, cels, extension, fxLayers, layerMix } = saved;
   try {
     const fresh = localStorage.getItem(RESUME_KEY + sid) === null;
-    const entry: Resume = { tabId, spriteName, cels, extension, fxLayers, received: lastReceived(sid), at: Date.now() };
+    const entry: Resume = { tabId, spriteName, cels, extension, fxLayers, layerMix, received: lastReceived(sid), at: Date.now() };
     localStorage.setItem(RESUME_KEY + sid, JSON.stringify(entry));
     if (!fresh) return;
     // As many sessions as RECEIVED_KEY keeps; the oldest go.
@@ -304,7 +306,7 @@ async function takeLink(hash: URLSearchParams) {
     resuming = !!tabId && kept !== saved;
     if (!tabId) cels = new Map();
     else if (resuming) cels = new Map(kept!.cels);
-    saved = { ...link, tabId, spriteName: tabId ? kept!.spriteName : "", cels: [], extension: kept?.extension, fxLayers: kept?.fxLayers };
+    saved = { ...link, tabId, spriteName: tabId ? kept!.spriteName : "", cels: [], extension: kept?.extension, fxLayers: kept?.fxLayers, layerMix: kept?.layerMix };
     if (resuming) useBridge.setState({ outdated: outdatedExtension(saved.extension, __EXTENSION_VERSION__) });
     persist();
   } else {
@@ -452,6 +454,7 @@ async function receiveSprite(head: SpriteHeader, blobs: Uint8Array[]) {
   const outdated = outdatedExtension(saved.extension, __EXTENSION_VERSION__);
   const wasOutdated = useBridge.getState().outdated;
   saved.fxLayers = head.fxLayers === true;
+  saved.layerMix = head.layerMix === true;
   const st = useStore.getState();
   if (tabId && st.tabs.some((t) => t.id === tabId)) {
     if (st.activeTab !== tabId) st.switchTab(tabId);
@@ -487,7 +490,7 @@ export async function exportToAseprite(): Promise<void> {
   let timer = 0;
   try {
     const at = useSaved.getState().edits[s.activeTab] ?? 0;
-    const { header, blobs } = docToResult(s, s.labelsVersion, cels, { fxLayers: saved?.fxLayers === true });
+    const { header, blobs } = docToResult(s, s.labelsVersion, cels, { fxLayers: saved?.fxLayers === true, layerMix: saved?.layerMix === true });
     const done = new Promise<{ ok: boolean; message?: string }>((res) => {
       const mine = (ok: boolean, message?: string) => res({ ok, message });
       pendingExport = mine;

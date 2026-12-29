@@ -5,8 +5,9 @@
 --   Source                your layers, untouched, continuous, one picture held across all frames.
 --                         Each animated layer plays on "<name> [ANIM]" right above it
 --                         (its original is hidden), "<name> FX [ANIM]" above that holds
---                         its effects. Nothing that doesn't move is copied, so
---                         stacking and blend modes stay as you drew them.
+--                         its effects. Nothing else is copied, except a still
+--                         layer given another blend mode or opacity in the app,
+--                         so stacking and blend modes stay as you drew them.
 -- The Source group carries everything needed to reopen the animation.
 -- Edit the art in the source layers: that's what the app reads.
 --
@@ -277,6 +278,8 @@ function S.describe(sprite, tree, project)
     indexed = sprite.colorMode == ColorMode.INDEXED,
     -- This extension writes a layer's effects on a layer of their own.
     fxLayers = true,
+    -- And gives it the blend mode and opacity it has in the app.
+    layerMix = true,
   }
   if head.name == "" then head.name = "Sprite" end
   if byHand then
@@ -651,8 +654,11 @@ function S.apply(sprite, tree, head, blobs, keepPrevious, plain)
   local n = math.tointeger(head.frames)
   assert(n and n >= 1 and n <= 2000, "bad frame count")
   local duration = tonumber(head.duration) or 83
-  local frames, effects, keeps = {}, {}, {}
-  for _, l in ipairs(head.layers or {}) do frames[l.uid], effects[l.uid], keeps[l.uid] = l.frames, l.fx, l.keep == true end
+  local frames, effects, keeps, mixes = {}, {}, {}, {}
+  for _, l in ipairs(head.layers or {}) do
+    frames[l.uid], effects[l.uid], keeps[l.uid] = l.frames, l.fx, l.keep == true
+    mixes[l.uid] = { blend = math.tointeger(l.blend), opacity = math.tointeger(l.opacity) }
+  end
   -- Art animated by hand: its frames stay as drawn and play a whole number of times.
   -- (Decoded JSON objects are userdata, not tables: tested by a field.)
   local art = head.art ~= nil and head.art.frames ~= nil and head.art or nil
@@ -841,8 +847,12 @@ function S.apply(sprite, tree, head, blobs, keepPrevious, plain)
             local l = above(at)
             l.name = src.name .. ANIM
             l.isVisible = visible
-            -- Opacity is already in the animated pixels.
-            if real(node) and not src.isGroup then l.blendMode = src.blendMode end
+            -- As it mixes in the app (the original's opacity is already in the animated pixels).
+            local mix = mixes[node.uid]
+            local blend = mix.blend and BlendMode[BLEND_NAMES[mix.blend + 1]]
+            if blend then l.blendMode = blend
+            elseif real(node) and not src.isGroup then l.blendMode = src.blendMode end
+            if mix.opacity then l.opacity = math.max(0, math.min(255, mix.opacity)) end
             place(l, list)
             props(l).role = "anim"
             props(l).src = node.uid
