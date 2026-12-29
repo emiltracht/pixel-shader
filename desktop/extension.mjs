@@ -9,9 +9,11 @@ import { join } from "node:path";
 const VERSION = /^\d+\.\d+\.\d+$/;
 /** What's written, in this order: package.json has the version, so one that stopped partway is done again. */
 const FILES = ["plugin.lua", "LICENSE", "package.json"];
-/** A file on its way in: also what keeps two apps from writing at once. */
+/** A file on its way in. */
 const STAGED = ".pixel-shader-new";
-/** After this long, a file on its way in is one a crash left. */
+/** There while an app writes the files, so two (with a profile each) never do at once. */
+const LOCK = "pixel-shader.lock";
+/** After this long, it's one a crash left. */
 const LEFT = 60_000;
 
 const older = (a, b) => {
@@ -60,10 +62,8 @@ export function installedExtension(folder, shipped) {
 /** Writes a file in full next to `path`, then renames it over: Aseprite reads the old one or the new one. */
 function replace(path, text) {
   const staged = path + STAGED;
-  const left = statSync(staged, { throwIfNoEntry: false });
-  if (left && Date.now() - left.mtimeMs > LEFT) rmSync(staged, { force: true });
-  const fd = openSync(staged, "wx", 0o644); // throws while another app writes it
   try {
+    const fd = openSync(staged, "w", 0o644);
     try {
       writeFileSync(fd, text);
       fsyncSync(fd);
@@ -79,15 +79,29 @@ function replace(path, text) {
 
 /**
  * Replaces an older copy: "updated", or "current" when the one there is this version or newer.
- * "none" when there's nothing it may replace. Throws when it couldn't be written.
+ * "none" when there's nothing it may replace. Throws when it couldn't be written, or another app is
+ * at it.
  */
 export function updateExtension(folder, shipped) {
-  const have = installedExtension(folder, shipped);
-  if (!have?.ours) return "none";
-  if (!have.old) return "current";
-  // The other Lua files of an older copy stay: Aseprite reads some only when a window opens, so one
-  // that's running keeps working. The new plugin.lua has its own in it.
-  for (const f of FILES) replace(join(have.dir, f), shipped.files[f]);
+  const state = () => {
+    const have = installedExtension(folder, shipped);
+    return !have?.ours ? "none" : have.old ? have.dir : "current";
+  };
+  const dir = state();
+  if (dir === "none" || dir === "current") return dir;
+  const lock = join(dir, LOCK);
+  const left = statSync(lock, { throwIfNoEntry: false });
+  if (left && Date.now() - left.mtimeMs > LEFT) rmSync(lock, { force: true });
+  closeSync(openSync(lock, "wx"));
+  try {
+    const now = state(); // another app may just have done it
+    if (now !== dir) return now;
+    // The other Lua files of an older copy stay: Aseprite reads some only when a window opens, so one
+    // that's running keeps working. The new plugin.lua has its own in it.
+    for (const f of FILES) replace(join(dir, f), shipped.files[f]);
+  } finally {
+    rmSync(lock, { force: true });
+  }
   return "updated";
 }
 

@@ -307,11 +307,11 @@ test("the Aseprite extension: only an older published copy is replaced, whole", 
     }
   }
   // Another app is writing it: left alone. One a crash left: over.
-  const busy = folder({ "plugin.lua": lua("0.9.9"), "package.json": pkg("0.9.9"), "plugin.lua.pixel-shader-new": "half" });
+  const busy = folder({ "plugin.lua": lua("0.9.9"), "package.json": pkg("0.9.9"), "pixel-shader.lock": "", "plugin.lua.pixel-shader-new": "half" });
   assert.throws(() => updateExtension(busy.base, shipped), { code: "EEXIST" });
-  assert.equal(busy.read("plugin.lua.pixel-shader-new"), "half");
+  assert.equal(busy.read("plugin.lua.pixel-shader-new") + busy.read("plugin.lua"), "half" + lua("0.9.9"));
   const past = new Date(Date.now() - 120_000);
-  utimesSync(path(busy.dir, "plugin.lua.pixel-shader-new"), past, past);
+  utimesSync(path(busy.dir, "pixel-shader.lock"), past, past);
   assert.equal(updateExtension(busy.base, shipped), "updated");
   assert.deepEqual(readdirSync(busy.dir).sort(), ["LICENSE", "package.json", "plugin.lua"]);
   writeFileSync(shippedFile, JSON.stringify({ version: "0.10.0", files: { "plugin.lua": "x" } }));

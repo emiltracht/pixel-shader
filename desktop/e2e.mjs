@@ -75,8 +75,28 @@ if (!process.env.APP) {
 const profile = join(tmp, "profile");
 const tokenFile = join(tmp, "config/Pixel Shader/aseprite-link");
 const args = [`--user-data-dir=${profile}`, "--remote-debugging-port=0"];
-const app = spawn(process.env.APP ?? electron, process.env.APP ? args : [join(here, "e2e-app.mjs"), ...args],
-  { stdio: ["pipe", "pipe", "pipe"], env: { ...process.env, XDG_CONFIG_HOME: join(tmp, "config") } });
+const start = (env) => spawn(process.env.APP ?? electron, process.env.APP ? args : [join(here, "e2e-app.mjs"), ...args],
+  { stdio: ["pipe", "pipe", "pipe"], env: { ...process.env, XDG_CONFIG_HOME: join(tmp, "config"), ...env } });
+/** The person's answer to whether the app keeps the extension up to date. */
+const answered = join(profile, "aseprite-extension.json");
+if (!process.env.APP) {
+  const first = start({ E2E_ANSWER: "hold" });
+  first.stderr.resume();
+  const gone = new Promise((res) => first.once("exit", res));
+  await new Promise((res, rej) => {
+    createInterface({ input: first.stdout }).on("line", (line) => line.startsWith("asked Keep the Aseprite extension") && res());
+    gone.then(() => rej(new Error("the app quit before it asked about the extension")));
+    setTimeout(() => rej(new Error("timed out: the question about the extension")), 30_000).unref();
+  });
+  await new Promise((r) => setTimeout(r, 1500)); // its page has loaded
+  first.stdin.write("quit\n");
+  await gone;
+  assert.ok(!existsSync(answered), "quitting counted as an answer");
+  assert.equal(inAseprite("plugin.lua"), older["plugin.lua"]);
+  rmSync(join(profile, "DevToolsActivePort"), { force: true }); // the next run writes its own
+  step("quitting while the question about the extension is up isn't an answer: it's asked again");
+}
+const app = start();
 const requests = [];
 let stderr = "";
 let installed = false;
@@ -141,7 +161,7 @@ step("the app wrote the extension's token (32 bytes, only for this user)");
 
 if (!process.env.APP) {
   await until("the question about the extension", () => asked.includes("Keep the Aseprite extension up to date?"));
-  await new Promise((r) => setTimeout(r, 300));
+  await until("Not Now to be remembered", () => existsSync(answered) && readFileSync(answered, "utf8") === '{"keep":false}');
   assert.equal(inAseprite("plugin.lua"), older["plugin.lua"], "Not Now updated it all the same");
   assert.deepEqual(await evaluate("pixelShaderDesktop.extension()"), { shipped: shippedExtension.version, installed: "0.0.1", keep: false });
   assert.deepEqual(await evaluate("pixelShaderDesktop.keepExtension(true)"), { shipped: shippedExtension.version, installed: shippedExtension.version, keep: true });

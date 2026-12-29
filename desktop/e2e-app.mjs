@@ -13,7 +13,7 @@
 // (autosave keeps its tabs);
 // "close-asks <devtools target id>" closes it as the person does, and the
 // question it asks prints "asked <message>" and gets the answer "answer <n>"
-// gave last (the button's index; after "answer hold", it stays up until the next one), and a Save dialog the path "save-to <path>" gave;
+// gave last (the button's index; after "answer hold", or with E2E_ANSWER=hold, it stays up until the next one or its window closes), and a Save dialog the path "save-to <path>" gave;
 // "quit" quits, as ⌘Q does;
 // "window <link>" opens another editor window, with that session or none (the app itself keeps to one);
 // "stale <devtools target id>" hands main.mjs a reply from that page to an
@@ -48,11 +48,12 @@ updater.autoUpdater.quitAndInstall = function () {
 };
 shell.openPath = async (path) => (console.log(`openPath ${path}`), "");
 shell.openExternal = async (url) => console.log(`openExternal ${url}`);
-let answer = 1;
+let answer = process.env.E2E_ANSWER === "hold" ? NaN : 1;
 let held = null;
 let saveTo = "";
-dialog.showMessageBox = async (_win, { message }) => (console.log(`asked ${message}`),
-  { response: Number.isNaN(answer) ? await new Promise((res) => (held = res)) : answer });
+// As the real one: closing its window cancels it.
+dialog.showMessageBox = async (win, { message, cancelId }) => (console.log(`asked ${message}`),
+  { response: Number.isNaN(answer) ? await new Promise((res) => (held = res, win.once("closed", () => res(cancelId)))) : answer });
 dialog.showSaveDialog = async () => ({ canceled: !saveTo, filePath: saveTo });
 
 /** 24×16, the e2e sprite's size: one opaque red square in the middle. */

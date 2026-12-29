@@ -652,7 +652,10 @@ else {
       if (keep.get() === null && aseprite.folder) {
         const { version } = shipped(), have = installedExtension(aseprite.folder, shipped());
         if (!have?.old) return;
-        await new Promise((res) => (win.isVisible() ? res() : win.once("show", res)));
+        await new Promise((res) => (win.isVisible() ? res() : win.once("show", res).once("closed", res)));
+        // Closing the window or quitting answers it too (with Not Now): that isn't the person's answer.
+        const leaving = () => win.isDestroyed() || mayClose.has(win) || !!quitting || keep.get() !== null;
+        if (leaving()) return;
         const { response } = await dialog.showMessageBox(win, {
           type: "question",
           message: "Keep the Aseprite extension up to date?",
@@ -661,6 +664,7 @@ else {
           defaultId: 0,
           cancelId: 1,
         });
+        if (leaving()) return;
         keep.set(response === 0);
       }
       if (keep.get()) tell(updateNow());
@@ -692,7 +696,9 @@ else {
     // Not there, not one to replace, or its folder can't be written: Aseprite installs it.
     try {
       const file = join(app.getPath("userData"), "pixel-shader.aseprite-extension");
-      await writeFile(file, readFileSync(join(WEB, "pixel-shader.aseprite-extension")));
+      const bytes = readFileSync(join(WEB, "pixel-shader.aseprite-extension"));
+      // Not again while Aseprite may be reading it, after a second click.
+      if (!existsSync(file) || !bytes.equals(readFileSync(file))) await writeFile(file, bytes);
       const failed = await shell.openPath(file);
       if (failed) throw new Error(failed);
       return "opened";
