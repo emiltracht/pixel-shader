@@ -153,7 +153,8 @@ desktop-release.yml`), which releases whatever is new on `main`.
 - The release notes list the pull requests since the last release that
   changed the app, by title.
 - It builds on macOS, Windows and Linux, starts each packaged app once
-  (`npm run smoke`: its relay has to answer), uploads them into a draft
+  (`npm run smoke`: its relay has to answer; the Mac is an Intel one, so of the
+  Apple silicon half only the signature is checked), uploads them into a draft
   release `v<version>`, and publishes it once all three are in (the app never
   sees half a release). Publishing tags the commit it was built from, which the
   next run compares with. A version that's already published stops it; a draft
