@@ -152,7 +152,7 @@ if (!process.env.APP) {
   assert.equal(await evaluate("pixelShaderDesktop.updateExtension()"), "opened");
   await until("Aseprite to be handed the extension", () => opened.some((p) => p.endsWith("pixel-shader.aseprite-extension")));
   assert.ok(!existsSync(extensionDir), "it put back an extension that was removed");
-  opened.length = 0;
+  opened.length = asked.length = 0;
   step("an older extension in Aseprite: asked about once, updated when wanted, and never put back after it was removed");
 }
 
