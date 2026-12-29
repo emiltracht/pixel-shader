@@ -1613,6 +1613,7 @@ block("store", 168, [], () => {
   const n = st().labels.length, count = (id: number) => (st().fx[id] ?? new Uint8Array(0)).filter(Boolean).length, fliesBefore = count(flies), fx: string[] = [];
   st().addZone("rain");
   const rain = st().selectedZoneId!, all = Array.from({ length: n }, (_, i) => i);
+  st().updateZone(rain, { seed: 1 }); // a new zone's is random: with some, the rain hides every firefly in the frame checked
   useStore.setState({ toast: null });
   stroke(all, rain);
   if (st().toast || count(flies) !== fliesBefore || count(rain) !== n) fx.push(`painting: flies ${count(flies)}/${fliesBefore}, rain ${count(rain)}/${n}`);
