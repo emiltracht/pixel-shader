@@ -2,7 +2,7 @@
 
 Calm, seamless loops for pixel art, painted directly onto images or Aseprite files.
 
-[Web app](https://pixel-shader.com) · [Desktop downloads](https://github.com/emiltracht/pixel-shader/releases/latest) · [Discord](https://pixel-shader.com/discord)
+[Web app](https://www.pixel-shader.com) · [Desktop downloads](https://github.com/emiltracht/pixel-shader/releases/latest) · [Discord](https://www.pixel-shader.com/discord)
 
 ![Home by sæg](src/assets/gallery/home.gif)
 
@@ -23,7 +23,7 @@ The modes:
 
 ## Using it
 
-- **Web:** Open [pixel-shader.com](https://pixel-shader.com) and drop or paste a PNG, GIF, WebP, or Aseprite file (`.ase`, `.aseprite` — layers, groups, and blend modes come along). Everything runs locally in your browser; your art is never uploaded.
+- **Web:** Open [pixel-shader.com](https://www.pixel-shader.com) and drop or paste a PNG, GIF, WebP, or Aseprite file (`.ase`, `.aseprite` — layers, groups, and blend modes come along). Everything runs locally in your browser; your art is never uploaded.
 - **Desktop app:** Download for macOS, Windows, or Linux from [GitHub Releases](https://github.com/emiltracht/pixel-shader/releases/latest). Works offline, with the Aseprite relay built in. It isn't signed yet, so the first launch needs a click: on macOS, *System Settings › Privacy & Security › Open Anyway*; on Windows, *More info › Run anyway*. On Linux, make the AppImage executable. Its Object wand finds objects with a small bundled segmentation model ([MobileSAM](https://github.com/ChaoningZhang/MobileSAM)) that runs on your computer; it only makes selections, and your art isn't sent anywhere or used for training.
 - **Aseprite extension:** Download `pixel-shader.aseprite-extension` from the app's start screen, install it in Aseprite, and run *Edit › FX › Pixel Shader* to animate a sprite in a window inside Aseprite, offline: paint where it moves on the live preview, set it, and write animated layers. *Pixel Shader in Browser or App* opens the same sprite in the app, which also has nodes, and brings the result back. Your own layers stay untouched in a `Source` group. Between Aseprite and the web app, traffic is end-to-end encrypted with ChaCha20-Poly1305 so the relay cannot read your art; with the desktop app, nothing leaves your computer. More in [aseprite/README.md](aseprite/README.md).
 

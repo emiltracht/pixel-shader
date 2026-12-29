@@ -3,7 +3,7 @@
 Please report security problems privately, not in a public issue: use **Report a vulnerability** on
 this repository's [Security tab](https://github.com/emiltracht/pixel-shader/security/advisories/new).
 Say what you found and how to reproduce it. If the form isn't there, write to the address in the
-[legal notice](https://pixel-shader.com/impressum.html).
+[legal notice](https://www.pixel-shader.com/impressum.html).
 
 Fixes go into the live site and the newest desktop release and Aseprite extension; older versions
 don't get their own.
