@@ -672,6 +672,76 @@ part("every mode's settings", function()
   spr:close()
 end)
 
+-- What only a newer version knows would be lost once this one writes.
+part("an animation from a newer version", function()
+  local spr = app.open(EXPORTED)
+  app.sprite = spr
+  local source
+  for _, l in ipairs(spr.layers) do if l.properties("pixel-shader").project then source = l end end
+  local was = source.properties("pixel-shader").project
+  local history = #spr.layers
+  for name, to in pairs { ["a mode"] = was:gsub('"behaviour":"[%w]+"', '"behaviour":"fromthefuture"', 1), ["a revision"] = was:gsub('"defaults":%d+', '"defaults":9999', 1) } do
+    assert(to ~= was, name)
+    source.properties("pixel-shader").project = to
+    local n, windows = #W.alerts, #W.dialogs
+    commands.PixelShaderEditor.onclick()
+    check(name .. " it doesn't know isn't opened, and stays", #W.alerts == n + 1 and #W.dialogs == windows and #spr.layers == history and
+      source.properties("pixel-shader").project == to, W.alerts[#W.alerts] and table.concat(W.alerts[#W.alerts].text, " "))
+  end
+  -- Undo in Aseprite brings one back while the window is open: writing leaves it.
+  local newer = was:gsub('"behaviour":"[%w]+"', '"behaviour":"fromthefuture"', 1)
+  source.properties("pixel-shader").project = was
+  local d = open()
+  settle()
+  source.properties("pixel-shader").project = newer
+  local n, layers = #W.alerts, #images(spr.layers)
+  d.widgets.write.onclick()
+  settle()
+  check("nor written over when undo brings it back", #W.alerts == n + 1 and source.properties("pixel-shader").project == newer and #images(spr.layers) == layers)
+  d.close()
+  -- Closed with changes of its own: replacing it is asked, never assumed.
+  for _, pick in ipairs { "Discard my changes", "Replace it" } do
+    source.properties("pixel-shader").project = was
+    d = open()
+    settle()
+    d.click("loop", 2)
+    settle()
+    source.properties("pixel-shader").project = newer
+    local texts = {}
+    W.answer = function(p)
+      for _, w in ipairs(p.widgets) do
+        texts[#texts + 1] = w.text
+        if w.text == pick then return w.onclick() end
+      end
+      error("no " .. pick)
+    end
+    n = #W.alerts
+    d.close()
+    W.answer = nil
+    settle()
+    local now
+    for _, l in ipairs(spr.layers) do now = l.properties("pixel-shader").project or now end
+    check("closing asks: " .. pick, #W.alerts == n and type(now) == "string" and (now == newer) == (pick == "Discard my changes"),
+      table.concat(texts, " | "))
+  end
+  spr:close()
+end)
+
+part("closing right after a change", function()
+  local spr = app.open(EXPORTED)
+  app.sprite = spr
+  -- A change made while a frame is drawn waits for it: it's asked about too.
+  local d = open()
+  for _, t in ipairs(W.timers) do if t.isRunning and t.interval < 0.02 then t.tick() end end
+  d.click("loop", 2)
+  local question = false
+  W.answer = function(p) question = true p.widgets[#p.widgets].onclick() end
+  d.close()
+  W.answer = nil
+  check("a change made just before closing is asked about", question)
+  spr:close()
+end)
+
 part("sprites it can't take", function()
   local spr = Sprite(16, 16, ColorMode.GRAY)
   app.sprite = spr

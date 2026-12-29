@@ -16,7 +16,7 @@ return function(M)
   local clock = os.clock
 
   local function load()
-    engine = engine or dofile(app.fs.joinPath(M.path, "engine.lua"))
+    engine = engine or M.load("engine.lua")
     return engine.api, engine.rt
   end
 
@@ -140,9 +140,21 @@ return function(M)
     if sprite.colorMode == ColorMode.GRAY then
       return app.alert { title = "Pixel Shader", text = { "Grayscale sprites aren't supported yet.", "Switch to RGB or Indexed (Sprite > Color Mode) and try again." } }
     end
+    local api, rt = load()
+    -- Writing one this version only knows a part of would lose the rest.
+    local function isNewer()
+      local saved = SP.savedProject(sprite)
+      return saved ~= nil and api.newer(saved)
+    end
+    local function newer()
+      if not isNewer() then return false end
+      app.alert { title = "Pixel Shader", text = { "This sprite was animated with a newer version of Pixel Shader.",
+        "To change it here, update the extension from pixel-shader.com.", "Or run Edit > FX > Pixel Shader in Browser or App." } }
+      return true
+    end
+    if newer() then return end
     if not U.takeEdits(sprite) then return end
     Editor.stop()
-    local api, rt = load()
 
     local session = { sprite = sprite }
     local S -- the engine's session
@@ -325,6 +337,8 @@ return function(M)
     local function written(w, header, blobs)
       if not U.spriteOpen(sprite) then return end
       app.sprite = sprite
+      -- Undo in Aseprite can bring one back while this window is open.
+      if not w.over and newer() then return end
       local tree = SP.sourceTree(sprite)
       SP.assignIds(tree, U.loose)
       local ok, layers, count = pcall(SP.apply, sprite, tree, json.decode(header), blobs, w.keep, true)
@@ -1238,14 +1252,24 @@ return function(M)
         dlg:close()
       end
       -- Closed with changes that aren't in the sprite yet.
-      if quiet or not dirty or not U.spriteOpen(sprite) then return end
+      if quiet or not U.spriteOpen(sprite) then return end
+      if #waiting > 0 then -- a change made while a frame was drawn
+        while job do advance(math.huge) end
+        flush()
+      end
+      if not dirty then return end
       if not api.moving(S) and not SP.savedProject(sprite) then return end
-      if U.ask("Pixel Shader", { "The sprite doesn't have your latest changes to the animation." }, { "Write them", "Discard them" }) ~= 1 then return end
+      -- Undo brought back one from a newer version: writing replaces it, so that's asked instead.
+      local over = isNewer()
+      if over then
+        if U.ask("Pixel Shader", { "The sprite has an animation from a newer version of Pixel Shader again.", "Writing your latest changes replaces it." },
+          { "Discard my changes", "Replace it" }) ~= 2 then return end
+      elseif U.ask("Pixel Shader", { "The sprite doesn't have your latest changes to the animation." }, { "Write them", "Discard them" }) ~= 1 then return end
       local keep = U.keepPrevious(sprite, false)
       if keep == nil then return end
       while job do advance(math.huge) end
       flush()
-      writing = { keep = keep }
+      writing = { keep = keep, over = over }
       advance(math.huge)
     end
 

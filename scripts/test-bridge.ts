@@ -23,10 +23,10 @@ import { randomBytes } from "node:crypto";
 import JSZip from "jszip";
 import { buildExtension } from "./build-extension.mjs";
 import { Channel, FROM_APP, FROM_ASEPRITE, decodeMessage, encodeMessage, rlePixels } from "../src/bridge/wire";
-import { aseToDoc, docToProject, docToResult, spriteToDoc, type SpriteHeader } from "../src/bridge/convert";
+import { aseToDoc, docToProject, docToResult, isNewer, spriteToDoc, type SpriteHeader } from "../src/bridge/convert";
 import { parseAse } from "../src/ase";
 import { defaultParams } from "../src/engine/behaviours";
-import { outdatedExtension } from "../src/bridge/extension";
+import { OLDEST_EXTENSION, outdatedExtension } from "../src/bridge/extension";
 import { BLEND_MODES, composite } from "../src/engine/blend";
 import { exportFrames, renderAllFrames } from "../src/runtime";
 import { rleMap, sanitizeGraph, unrleMap, type SceneSignal, type ZoneGraph } from "../src/engine/sockets";
@@ -99,6 +99,27 @@ const { check, report, result } = groupedChecks();
   }
 
   report("socket graphs and painted maps survive the bridge");
+  // Saved by a newer version: known by what this one would drop, or by its revision.
+  {
+    const saved = (change: (p: ReturnType<typeof JSON.parse>) => void) => {
+      const p = JSON.parse(project);
+      change(p);
+      return JSON.stringify(p);
+    };
+    const graph = { nodes: [{ id: "a", type: "fromthefuture" }], plugs: {} };
+    const newer = {
+      mode: saved((p) => (p.layers[0].zones[0].behaviour = "fromthefuture")),
+      node: saved((p) => (p.layers[0].zones[0].graph = graph)),
+      signal: saved((p) => (p.settings.signals = [{ id: "s", name: "S", graph }])),
+      revision: saved((p) => p.settings.defaults++),
+      format: saved((p) => (p.v = 2)),
+    };
+    const older = [project, saved((p) => delete p.settings.defaults), saved((p) => (p.settings.defaults = 1)), saved((p) => delete p.layers[0].zones[0].behaviour), "not json", "null", "", null];
+    for (const [what, p] of Object.entries(newer)) check(isNewer(p), `a newer version's animation is known by its ${what}`);
+    check(older.every((p) => !isNewer(p)), "an animation from this version or an older one isn't newer");
+    check(spriteToDoc(...head(4, newer.mode)).notes.some((n) => n.includes("newer version")), "opened from a file, it says parts may be missing");
+  }
+  report("animations made with a newer version");
   // The same animation saved in an .aseprite file by the extension (its
   // properties on the layers), opened straight from disk: the zones come back.
   {
@@ -344,6 +365,10 @@ check(outdatedExtension("0.1.0", "0.2.0") === "0.1.0" && outdatedExtension(undef
   outdatedExtension("0.10.0", "0.9.1") === null && outdatedExtension("0.2", "0.2.1") === "0.2" && outdatedExtension("dev", "9.0.0") === null &&
   outdatedExtension(undefined, "0.1.0") === null && outdatedExtension("nonsense", "0.2.0") === "0.1.0",
   "extension versions: older ones (and ones that don't say, before 0.2.0) are out of date, dev never");
+{
+  const { version } = JSON.parse(readFileSync(join(root, "aseprite/pixel-shader/package.json"), "utf8"));
+  check(outdatedExtension(version) === null && outdatedExtension(OLDEST_EXTENSION) === null, "the extension the app ships is one it takes");
+}
 
 report("extension version compatibility");
 // ---- the extension built for production opens pixel-shader.com, whatever
@@ -357,7 +382,9 @@ report("extension version compatibility");
       VERCEL_PROJECT_PRODUCTION_URL: "pixel-shader-seven.vercel.app",
       VITE_APP_URL: "https://pixel-shader-seven.vercel.app",
     }, { compression: "STORE" });
-    const config = await (await JSZip.loadAsync(readFileSync(out))).file("config.lua")?.async("string");
+    const zip = await JSZip.loadAsync(readFileSync(out));
+    check(Object.keys(zip.files).sort().join() === "LICENSE,package.json,plugin.lua", "all of the extension's code ships in one file");
+    const config = (await zip.file("plugin.lua")?.async("string"))?.split('["config.lua"] = ')[1]?.slice(0, 400);
     check(!!config && /appUrl = "https:\/\/pixel-shader\.com",/.test(config) && !config.includes("vercel.app"),
       "production extension opens https://pixel-shader.com");
     const version = JSON.parse(readFileSync(join(root, "aseprite/pixel-shader/package.json"), "utf8")).version;

@@ -1,12 +1,19 @@
 /**
  * Which Aseprite extension is on the other end. The built extension carries
  * its package.json version and sends it with the sprite; when it's older
- * than the one this app ships, the app asks for an update (a newer app may
- * send things an older extension can't write).
+ * than this app needs, the app asks for an update.
  */
 
 /** Where the site serves the extension. */
 export const EXTENSION_URL = "/pixel-shader.aseprite-extension";
+
+/**
+ * The oldest extension that writes all this app sends, and leaves alone an
+ * animation newer than itself. Most releases don't change that, so it isn't
+ * the version the app ships: raise it only when an older one would lose
+ * something, since everyone below it is asked to update.
+ */
+export const OLDEST_EXTENSION = "0.9.9";
 
 /** Extensions before version reporting send nothing: they're this one. */
 const UNREPORTED = "0.1.0";
@@ -23,12 +30,11 @@ function older(a: string, b: string) {
 }
 
 /**
- * The version the extension reported, when it's older than `current` (the
- * one this app ships), else null. A copy run from the repository ("dev") is
- * never out of date.
+ * The version the extension reported, when it's older than this app needs,
+ * else null. A copy run from the repository ("dev") is never out of date.
  */
-export function outdatedExtension(reported: unknown, current: string): string | null {
+export function outdatedExtension(reported: unknown, needed = OLDEST_EXTENSION): string | null {
   if (reported === "dev") return null;
   const have = typeof reported === "string" && /^\d+(\.\d+)*$/.test(reported) ? reported : UNREPORTED;
-  return older(have, current) ? have : null;
+  return older(have, needed) ? have : null;
 }

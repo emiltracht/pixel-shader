@@ -15,6 +15,7 @@
     "icons:split": "node scripts/mode-icons.mjs split",
     "test": "node scripts/test.mjs",
     "build:extension": "node scripts/build-extension.mjs",
+    "check:extension": "node scripts/check-extension-version.mjs",
     "og": "node scripts/og-image.mjs"
   },
   "dependencies": {

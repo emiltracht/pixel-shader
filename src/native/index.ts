@@ -1,4 +1,4 @@
-import { docToPixels, docToProject, spriteToDoc, type SpriteHeader } from "../bridge/convert";
+import { docToPixels, docToProject, isNewer, spriteToDoc, type SpriteHeader } from "../bridge/convert";
 import { EFFECTS, defaultParams, getBehaviour, isWholeLayer, param, paramVisible, type ParamDef } from "../engine/behaviours";
 import { BLEND_MODES, isBlendMode } from "../engine/blend";
 import { isKeyed, keyable, zoneAt } from "../engine/keys";
@@ -31,6 +31,9 @@ export { addShape, beginStroke, brushOutline, cancelStroke, clearArea, dropShape
 export { easeKey, moveKey, toggleKey, tracks } from "./tracks";
 export { dragGuide, guides } from "./guides";
 export { hit, layerAt, setEye, setMerged, thumbnail, tree } from "./tree";
+
+/** Whether a sprite's saved animation needs a newer extension than this one. */
+export const newer = (project: string) => isNewer(project);
 
 export function open(head: SpriteHeader, blobs: Uint8Array[]): Session {
   const { doc, cels, notes } = spriteToDoc(head, blobs);

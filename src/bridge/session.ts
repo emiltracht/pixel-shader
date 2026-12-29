@@ -2,7 +2,7 @@ import { create } from "zustand";
 import { deleteTab, loadTab } from "../persist";
 import { useStore } from "../store";
 import { useArtNotice } from "../artFrames";
-import { docToProject, docToResult, hasOwnLayers, spriteToDoc, type CelAt, type CelInfo, type SpriteHeader } from "./convert";
+import { docToProject, docToResult, hasOwnLayers, isNewer, spriteToDoc, type CelAt, type CelInfo, type SpriteHeader } from "./convert";
 import { EXTENSION_URL, outdatedExtension } from "./extension";
 import { Channel, FROM_APP, FROM_ASEPRITE, decodeMessage, encodeMessage, fromBase64Url } from "./wire";
 import { count } from "../stats";
@@ -48,7 +48,7 @@ interface BridgeState {
   error: string | null;
   /** Last export finished at (for a short "Sent" confirmation). */
   sentAt: number;
-  /** The extension's version when an update is out, else null. */
+  /** The extension's version when it's too old for this app, else null. */
   outdated: string | null;
 }
 
@@ -85,8 +85,17 @@ interface Saved {
   fxLayers?: boolean;
   /** The extension writes a layer's blend mode and opacity. */
   layerMix?: boolean;
+  /** Which of the sprites Aseprite sent the tab has (SpriteHeader.n). */
+  n?: number;
   /** The sprite has every edit of its tab. Not so when it isn't known: closing asks then. */
   written?: boolean;
+  /**
+   * The sprite may have an animation this version only knows a part of: nothing is exported until
+   * Aseprite sent one it knows.
+   */
+  newer?: boolean;
+  /** Which app kept this (by the extension it ships: its version goes up with the modes). */
+  by?: string;
 }
 
 let ws: WebSocket | null = null;
@@ -110,6 +119,7 @@ let received: Record<string, number> | null = null;
 function persist() {
   if (!saved) return;
   saved.cels = [...cels];
+  saved.by = __EXTENSION_VERSION__;
   try {
     sessionStorage.setItem(STORE_KEY, JSON.stringify(saved));
   } catch {
@@ -118,7 +128,7 @@ function persist() {
   remember();
 }
 
-type Resume = Pick<Saved, "tabId" | "spriteName" | "cels" | "extension" | "fxLayers" | "layerMix" | "written"> & { received: number; at: number };
+type Resume = Pick<Saved, "tabId" | "spriteName" | "cels" | "extension" | "fxLayers" | "layerMix" | "n" | "written" | "newer" | "by"> & { received: number; at: number };
 
 /** The desktop app's entry for a session (RESUME_KEY), if any. */
 function resumed(sid: string): Resume | null {
@@ -133,10 +143,10 @@ function resumed(sid: string): Resume | null {
 
 function remember() {
   if (!DESKTOP || !saved) return;
-  const { sid, tabId, spriteName, cels, extension, fxLayers, layerMix, written } = saved;
+  const { sid, tabId, spriteName, cels, extension, fxLayers, layerMix, n, written, newer } = saved;
   try {
     const fresh = localStorage.getItem(RESUME_KEY + sid) === null;
-    const entry: Resume = { tabId, spriteName, cels, extension, fxLayers, layerMix, written, received: lastReceived(sid), at: Date.now() };
+    const entry: Resume = { tabId, spriteName, cels, extension, fxLayers, layerMix, n, written, newer, by: __EXTENSION_VERSION__, received: lastReceived(sid), at: Date.now() };
     localStorage.setItem(RESUME_KEY + sid, JSON.stringify(entry));
     if (!fresh) return;
     // As many sessions as RECEIVED_KEY keeps; the oldest go.
@@ -147,6 +157,14 @@ function remember() {
     /* storage full or blocked: a restart starts this session over */
   }
 }
+
+/**
+ * Whether the tab of a link kept from before is left as it is, and the sprite opens in one of its
+ * own: a newer app kept it, so the tab may have lost what this version doesn't know; or the sprite
+ * came with an animation too new for that tab, which this version may know by now.
+ */
+const startsOver = (kept: Pick<Saved, "newer" | "by">) =>
+  kept.newer === true || (!!kept.by && outdatedExtension(__EXTENSION_VERSION__, kept.by) !== null);
 
 function receivedCounts() {
   if (!received) {
@@ -395,12 +413,12 @@ async function takeLink(hash: URLSearchParams) {
     // The same session sent again (Open browser in Aseprite) keeps its tab, and so does
     // one this window has nothing for whose tab the desktop app restored after a restart.
     const kept = saved?.sid === link.sid ? (saved.key === link.key ? saved : null) : resumed(link.sid);
-    const tabId = kept?.tabId ?? null;
+    const tabId = kept && kept !== saved && startsOver(kept) ? null : (kept?.tabId ?? null);
     resuming = !!tabId && kept !== saved;
     if (!tabId) cels = new Map();
     else if (resuming) cels = new Map(kept!.cels);
-    saved = { ...link, tabId, spriteName: tabId ? kept!.spriteName : "", cels: [], extension: kept?.extension, fxLayers: kept?.fxLayers, layerMix: kept?.layerMix, written: kept?.written };
-    if (resuming) useBridge.setState({ outdated: outdatedExtension(saved.extension, __EXTENSION_VERSION__) });
+    saved = { ...link, tabId, spriteName: tabId ? kept!.spriteName : "", cels: [], extension: kept?.extension, fxLayers: kept?.fxLayers, layerMix: kept?.layerMix, n: kept?.n, written: kept?.written, newer: !!tabId && kept!.newer === true };
+    if (resuming) useBridge.setState({ outdated: outdatedExtension(saved.extension) });
     persist();
   } else {
     try {
@@ -409,9 +427,10 @@ async function takeLink(hash: URLSearchParams) {
       saved = null;
     }
     if (!saved) return;
+    if (startsOver(saved)) Object.assign(saved, { tabId: null, cels: [], newer: false });
     cels = new Map(saved.cels ?? []);
     // The sprite isn't sent again after a reload: remember what came with it.
-    if (saved.tabId) useBridge.setState({ outdated: outdatedExtension(saved.extension, __EXTENSION_VERSION__) });
+    if (saved.tabId) useBridge.setState({ outdated: outdatedExtension(saved.extension) });
   }
   if (!saved.relay) {
     return useBridge.setState({ active: true, status: "error", error: "This copy of the app has no relay configured (VITE_RELAY_URL)." });
@@ -495,8 +514,8 @@ function onRelay(text: string) {
     counted = true;
     told = "";
     useBridge.setState({ status: "connected" });
-    // Ask for the sprite unless this tab has it already.
-    send({ t: "hello", needSprite: !useBridge.getState().tabId });
+    // Ask for the sprite unless this tab has it already, and may export it.
+    send({ t: "hello", needSprite: !useBridge.getState().tabId || saved?.newer === true });
   } else {
     useBridge.setState({ status: "waiting" });
     pendingExport?.(false, "Aseprite disconnected.");
@@ -538,9 +557,18 @@ async function onPacket(packet: Uint8Array) {
   else if (header.t === "close") await closeFromAseprite(header.discard === true);
 }
 
+const NEWER = `This sprite was animated with a newer version of Pixel Shader. ${DESKTOP ? "Update the app" : "Reload this page"} to change it.`;
+
 async function receiveSprite(head: SpriteHeader, blobs: Uint8Array[]) {
   if (!saved) return;
   const s = useStore.getState();
+  // Exporting it from here would lose what this version doesn't know.
+  if (isNewer(head.project)) {
+    saved.newer = true;
+    persist();
+    s.fail(NEWER);
+    return useBridge.setState({ status: "error", error: NEWER });
+  }
   let project = head.project;
   // Art sent again while this tab is open: keep the zones as they are here.
   const tabId = useBridge.getState().tabId;
@@ -548,11 +576,13 @@ async function receiveSprite(head: SpriteHeader, blobs: Uint8Array[]) {
   if (live?.image) project = docToProject(live, cels);
   const { doc, cels: fresh, notes } = spriteToDoc({ ...head, project }, blobs);
   cels = fresh;
+  saved.newer = false;
   saved.extension = typeof head.extension === "string" ? head.extension : undefined;
-  const outdated = outdatedExtension(saved.extension, __EXTENSION_VERSION__);
+  const outdated = outdatedExtension(saved.extension);
   const wasOutdated = useBridge.getState().outdated;
   saved.fxLayers = head.fxLayers === true;
   saved.layerMix = head.layerMix === true;
+  saved.n = Number.isSafeInteger(head.n) ? head.n : undefined;
   const st = useStore.getState();
   if (tabId && st.tabs.some((t) => t.id === tabId)) {
     if (st.activeTab !== tabId) st.switchTab(tabId);
@@ -565,10 +595,10 @@ async function receiveSprite(head: SpriteHeader, blobs: Uint8Array[]) {
   if (!wasUnwritten) markWritten(saved.tabId);
   saved.spriteName = doc.imageName;
   persist();
-  useBridge.setState({ tabId: saved.tabId, spriteName: doc.imageName, error: null, outdated });
+  useBridge.setState({ tabId: saved.tabId, spriteName: doc.imageName, status: "connected", error: null, outdated });
   if (outdated && !wasOutdated) {
     useStore.getState().notify(
-      `Opened ${doc.imageName}. Your Aseprite extension is out of date (${outdated}; the new one is ${__EXTENSION_VERSION__}), so exports may be missing parts. Download it and double-click to install over the old one`,
+      `Opened ${doc.imageName}. Your Aseprite extension is too old (${outdated}; the new one is ${__EXTENSION_VERSION__}): it can lose parts of newer animations. Download the new one and double-click to install over the old one`,
       { label: "Download", run: downloadExtension },
     );
   } else useStore.getState().notify([`${live ? "Updated" : "Opened"} ${doc.imageName} from Aseprite`, ...notes].join(". "));
@@ -584,6 +614,10 @@ async function exportSprite(id: string): Promise<boolean> {
   const b = useBridge.getState();
   const s = useStore.getState();
   if (b.busy || !b.tabId || s.activeTab !== b.tabId || !s.image) return false;
+  if (saved?.newer) {
+    s.fail(NEWER);
+    return false;
+  }
   if (b.status !== "connected") {
     s.fail("Aseprite isn't connected. Keep its Pixel Shader window open, or run the command there again.");
     return false;
@@ -606,7 +640,7 @@ async function exportSprite(id: string): Promise<boolean> {
       }, 180_000);
     });
     pendingExportId = id;
-    sent = send({ ...header, id }, blobs);
+    sent = send({ ...header, id, n: saved?.n }, blobs);
     if (!sent) {
       pendingExport?.(false, "Aseprite isn't connected.");
       pendingExport = null;

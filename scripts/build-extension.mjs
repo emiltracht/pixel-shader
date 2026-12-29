@@ -2,6 +2,8 @@
 // zip), with the app and relay addresses of this build baked into config.lua,
 // so the copy downloaded from the site works without any setup. The engine of
 // the window inside Aseprite is compiled from src/native/index.ts on the way.
+// All the Lua goes into one file, plugin.lua: a copy is always one version,
+// also when it's replaced while Aseprite runs.
 import JSZip from "jszip";
 import { readdirSync, readFileSync, writeFileSync, existsSync } from "node:fs";
 import { join, dirname } from "node:path";
@@ -25,13 +27,33 @@ function iconsLua() {
   return `return {\n${rows.join("\n")}\n}\n`;
 }
 
-/** Every file of the extension but config.lua, by its path in it. */
+/** Every file of the extension but config.lua, by its path in it: the same from a checkout with Windows line endings. */
 export function extensionFiles() {
   const files = new Map();
-  for (const f of readdirSync(src)) if (f !== "config.lua") files.set(f, readFileSync(join(src, f)));
-  files.set("engine.lua", Buffer.from(compileLua("src/native/index.ts").code));
-  files.set("icons.lua", Buffer.from(iconsLua()));
+  const set = (f, text) => files.set(f, Buffer.from(text.replaceAll("\r\n", "\n")));
+  for (const f of readdirSync(src).sort()) if (f !== "config.lua") set(f, readFileSync(join(src, f), "utf8"));
+  set("engine.lua", compileLua("src/native/index.ts").code);
+  set("icons.lua", iconsLua());
   return files;
+}
+
+/** Text as a Lua string that reads as it is. */
+function luaText(s) {
+  if (s.includes("\r")) throw new Error("a carriage return would change in a Lua string");
+  let level = "=";
+  while (s.includes(`]${level}]`)) level += "=";
+  return `[${level}[\n${s}]${level}]`;
+}
+
+/** The extension as it ships, by path: plugin.lua with every other Lua file in it, the package and the license. */
+export function packedFiles(config, files = extensionFiles()) {
+  const text = (f) => Buffer.from(files.get(f)).toString("utf8");
+  const lua = [...files.keys()].filter((f) => f.endsWith(".lua") && f !== "plugin.lua").sort();
+  const { version } = JSON.parse(text("package.json"));
+  const rows = [...lua.map((f) => [f, text(f)]), ["config.lua", config]].map(([f, s]) => `  [${JSON.stringify(f)}] = ${luaText(s)},\n`);
+  const packed = new Map([["plugin.lua", Buffer.from(`-- Pixel Shader for Aseprite ${version}\nlocal PACKED = {\n${rows.join("")}}\n\n${text("plugin.lua")}`)]]);
+  for (const [f, data] of files) if (!f.endsWith(".lua")) packed.set(f, data);
+  return packed;
 }
 
 export async function buildExtension(outPath, envOverrides = {}, { compression = "DEFLATE" } = {}) {
@@ -57,8 +79,8 @@ export async function buildExtension(outPath, envOverrides = {}, { compression =
   const lua = (s) => JSON.stringify(s); // a JSON string is a valid Lua string here
 
   const zip = new JSZip();
-  for (const [f, data] of extensionFiles()) zip.file(f, data);
-  zip.file("config.lua", `-- Built ${new Date().toISOString().slice(0, 10)}.\nreturn {\n  appUrl = ${lua(appUrl)},\n  relayUrl = ${lua(relayUrl)},\n  desktopRelay = ${lua(desktopRelay)},\n  version = ${lua(version)},\n}\n`);
+  const config = `return {\n  appUrl = ${lua(appUrl)},\n  relayUrl = ${lua(relayUrl)},\n  desktopRelay = ${lua(desktopRelay)},\n  version = ${lua(version)},\n}\n`;
+  for (const [f, data] of packedFiles(config)) zip.file(f, data);
   const out = outPath || join(root, "public/pixel-shader.aseprite-extension");
   const zipBytes = await zip.generateAsync({ type: "nodebuffer", compression });
   writeFileSync(out, zipBytes);

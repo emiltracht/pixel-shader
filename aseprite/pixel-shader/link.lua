@@ -156,7 +156,11 @@ return function(M)
     local url -- the app's address in the browser (without the desktop app)
 
     local ws, dlg, timer, connect, handOver
-    local closed, opened, sentOnce = false, false, false
+    local closed, opened = false, false
+    -- What the sprite had saved each time it was sent, and of those the ones
+    -- the app exported from, with the ones it wrote: an export only replaces
+    -- these. The app may refuse one it was sent, or have another on its way.
+    local sent, seen = {}, {}
     -- Whether the Pixel Shader desktop app is on the other end: nil while
     -- "auto" tries it, false when the browser is used. And whether this
     -- session started it.
@@ -212,11 +216,12 @@ return function(M)
       else
         SP.assignIds(tree, random)
       end
-      local project = (not (fresh and not sentOnce)) and SP.savedProject(sprite) or nil
+      local project = not fresh and SP.savedProject(sprite) or nil
       local head, blobs = SP.describe(sprite, tree, project)
       head.extension = config.version
+      sent[#sent + 1] = SP.savedProject(sprite) or ""
+      head.n = #sent
       send(head, blobs)
-      sentOnce = true
       status("Sent " .. #head.layers .. " layers. Animate in " .. (desktop and "Pixel Shader" or "the browser") ..
         ", then click Export to Aseprite.")
     end
@@ -304,6 +309,14 @@ return function(M)
         applied(false, "the sprite was closed in Aseprite")
         return status("The sprite was closed.")
       end
+      -- Undo, or the window in here, left one the app doesn't know, maybe from a newer version.
+      local saved = SP.savedProject(sprite)
+      -- Older apps don't say which one they export from.
+      seen[sent[head.n or #sent] or ""] = true
+      if saved and not seen[saved] then
+        applied(false, "the sprite's animation changed in Aseprite. To replace it, click Send art again there and export again")
+        return status("The sprite's animation changed. To replace it, click Send art again and export again.")
+      end
       app.sprite = sprite
       local keep = dlg.data.keep
       keep = M.common.keepPrevious(sprite, keep)
@@ -317,6 +330,8 @@ return function(M)
       local ok, layers, frames = pcall(SP.apply, sprite, tree, head, blobs, keep)
       app.refresh()
       if ok then
+        fresh = false
+        seen[SP.savedProject(sprite) or ""] = true
         local msg = "Added " .. layers .. " animated layer" .. (layers == 1 and "" or "s") .. " (" .. frames .. " frames) to " ..
           ((name ~= "" and name) or "the sprite")
         if SP.lastBlocked then msg = msg .. "; later frames were kept and tagged" end

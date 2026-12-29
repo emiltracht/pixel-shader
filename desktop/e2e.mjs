@@ -809,6 +809,62 @@ if (!process.env.APP) {
   // Other art open (the start tab gets a sprite of its own): only the tab goes.
   const stays = await openHere("e2e-stays");
   const staysTab = await front();
+  // A sprite saved by a newer version isn't opened: exporting it would lose what this one doesn't know.
+  {
+    const tabsBefore = await tabs();
+    const s = await aseprite();
+    await win.evaluate(`location.hash = "aseprite=${s.link}"`);
+    await s.message("hello");
+    const project = B.docToProject(first.doc, first.cels).replace('"behaviour":"leaves"', '"behaviour":"fromthefuture"');
+    s.send({ ...sprite(project), name: "e2e-newer" }, [sky, canopy]);
+    await until("the app to refuse it", async () => (await win.evaluate("document.body.innerText")).includes("animated with a newer version of Pixel Shader. Update the app to change it."));
+    assert.deepEqual(await tabs(), tabsBefore, "it opened all the same");
+    // One it knows opens as usual, and can be exported.
+    const known = { ...sprite(B.docToProject(first.doc, first.cels)), name: "e2e-newer" };
+    const opened = (what) => until(what, async () => (await win.evaluate("document.body.innerText")).includes(`${what} e2e-newer from Aseprite`));
+    s.send(known, [sky, canopy]);
+    await opened("Opened");
+    await written(s, "known");
+    // Sent again with a newer animation while its tab is open: that isn't exported over.
+    s.send({ ...sprite(project), name: "e2e-newer" }, [sky, canopy]);
+    await new Promise((r) => setTimeout(r, 500));
+    s.send({ t: "export", id: "over" });
+    await until("the export to be refused", () => s.received.some((m) => m.header.t === "unsent" && m.header.id === "over"));
+    s.send(known, [sky, canopy]);
+    await opened("Updated");
+    await written(s, "again");
+    // Refused, then opened again by a version that may know it: the tab from before doesn't take its place.
+    const again = async (what) => {
+      const after = await tabs();
+      assert.ok(after.length === before.length + 1 && before.every((t) => after.includes(t)), what);
+    };
+    const reload = async (change) => {
+      await new Promise((r) => setTimeout(r, 1500)); // autosaved
+      const hellos = count(s, "hello");
+      before = await tabs();
+      await win.evaluate(`(() => { const k = "pixel-shader:aseprite", v = JSON.parse(sessionStorage.getItem(k)); sessionStorage.setItem(k, JSON.stringify({ ...v, ...${JSON.stringify(change)} })); })()`);
+      await win.call("Page.reload");
+      await until("the link after a reload", () => count(s, "hello") > hellos);
+      assert.equal(s.received.filter((m) => m.header.t === "hello").at(-1).header.needSprite, true, "the sprite isn't asked for");
+    };
+    let before;
+    s.send({ ...sprite(project), name: "e2e-newer" }, [sky, canopy]);
+    await new Promise((r) => setTimeout(r, 500));
+    await reload({});
+    s.send({ ...known, n: 7 }, [sky, canopy]);
+    await opened("Opened");
+    await again("a refused animation opened in the tab from before");
+    await written(s, "after an update");
+    assert.equal(s.received.filter((m) => m.header.t === "result").at(-1).header.n, 7, "the export doesn't say which sprite it's from");
+    // A tab a newer app kept may be damaged: it's left alone, and the sprite opens in one of its own.
+    await reload({ by: "9999.0.0" });
+    s.send(known, [sky, canopy]);
+    await opened("Opened");
+    await again("the sprite took over a newer app's tab");
+    await written(s, "fresh tab");
+    s.ws.close();
+    step("a sprite animated with a newer version isn't opened or exported over, and says to update the app");
+  }
   const drops = await openHere("e2e-drops");
   const dropsTab = await front();
   assert.notEqual(dropsTab, staysTab);

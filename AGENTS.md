@@ -83,6 +83,9 @@ reach older Aseprite files, projects or autosaves on its own:
 - Adding a setting whose default changes how existing zones play: add it to `ADDED_PARAMS` so
   older files keep playing as before.
 - `npm test` checks both ("old files: …").
+- An older extension or desktop app must not write back an animation it only knows a part of. It
+  tells by an unknown mode or node, or by the number of `DEFAULT_CHANGES` lists (`madeByNewer`): for
+  anything else it would play differently (a new option, say), add a list, empty if no default changed.
 - Never remove or renumber a behaviour, param or option value: unknown behaviours are dropped on
   load.
 
@@ -99,11 +102,15 @@ reach older Aseprite files, projects or autosaves on its own:
 - The window never opens a file, runs a command or uses the network: Aseprite asks the user for
   permission each time. What it needs is built into the Lua (`icons.lua`).
 
-- Any change to `aseprite/pixel-shader/` bumps `version` in its `package.json`. The app asks anyone
-  with an older one to update (`src/bridge/extension.ts`). When the app starts sending something an
-  older extension can't write, keep the old way working for it too (the sprite message says what
-  the extension can do, like `fxLayers`). Users only get the change after downloading the
+- Any change to what the extension ships bumps `version` in `aseprite/pixel-shader/package.json`: its
+  Lua, and the engine, modes, presets and icons built into it. CI checks (`npm run check:extension`).
+- The app asks people to update only below `OLDEST_EXTENSION` (`src/bridge/extension.ts`). Raise it
+  only when an older extension would lose something, not for every release. When the app starts
+  sending something an older one can't write, keep the old way working for it too (the sprite message
+  says what the extension can do, like `fxLayers`). Users only get a change after downloading the
   extension again: say so in the PR.
+- The built extension is one Lua file, `plugin.lua`, with the others in it as text
+  (`packedFiles` in `scripts/build-extension.mjs`). Load them with `M.load`, never `dofile`.
 - Source layers stay untouched on export, and the relay must never be able to read the art.
 - `npm test` runs the extension's Lua in headless Aseprite when it's installed
   (`scripts/find-aseprite.ts` has the paths it looks in) and skips those checks otherwise: say so in

@@ -258,8 +258,8 @@ test("the extension looks for the app's relay where it listens", async () => {
   try {
     const out = path(tmp, "x.aseprite-extension");
     execFileSync(process.execPath, [path(root, "scripts/build-extension.mjs"), out], { cwd: root, stdio: "ignore" });
-    const built = await (await JSZip.loadAsync(readFileSync(out))).file("config.lua").async("string");
-    assert.ok(built.includes(want), "the built extension's config.lua");
+    const built = await (await JSZip.loadAsync(readFileSync(out))).file("plugin.lua").async("string");
+    assert.ok(built.includes(want), "the config.lua in the built extension");
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }

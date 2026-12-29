@@ -1146,6 +1146,7 @@ export function retime(z: Zone, ph: number): number {
 // ---------------------------------------------------------------------------
 
 const TYPES = new Set<string>(Object.keys(PORTS));
+export const isNodeType = (type: string) => TYPES.has(type);
 const num = (v: unknown, lo: number, hi: number) => (typeof v === "number" && Number.isFinite(v) ? clamp(v, lo, hi) : undefined);
 
 function sanitizeNode(raw: unknown): SNode | null {

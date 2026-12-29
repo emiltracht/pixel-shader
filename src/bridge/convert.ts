@@ -2,7 +2,7 @@ import { BLEND_MODES, isBlendMode, type BlendMode } from "../engine/blend";
 import type { PixelImage, Zone } from "../engine/types";
 import { frameCount } from "../engine/types";
 import { fade, flattenGroup, hasMotion, indexLayers, isGroup, isInside, isPlain, mergedParent, opacityOf, orderTree, type LayerInfo } from "../layers";
-import { packedFx, rle, sanitize, sanitizeSettings, storedSettings, unpackedFx, unrle, upgradeOf, type StoredSettings } from "../persist";
+import { madeByNewer, packedFx, rle, sanitize, sanitizeSettings, storedSettings, unpackedFx, unrle, upgradeOf, type StoredSettings } from "../persist";
 import type { FxMaps } from "../fx";
 import { belowOf, exportFrames, insideOf, lightScene, moves, underOf } from "../runtime";
 import type { Doc, LayerData } from "../store";
@@ -78,6 +78,8 @@ export interface SpriteHeader {
   layers: SpriteLayer[];
   /** What the last export saved (BridgeProject as JSON), or null to start fresh. */
   project?: string | null;
+  /** Counts the sprites sent on this link (0.9.9 on): a result names the one it was made from. */
+  n?: number;
   /** Version of the extension that sent it (absent before 0.2.0, "dev" from the repository). */
   extension?: string;
   /** The extension writes `fx` frames as layers of their own (0.2.0 on); older ones would drop them. */
@@ -414,6 +416,7 @@ export function spriteToDoc(head: SpriteHeader, blobs: Uint8Array[]): { doc: Doc
       notes.push("the saved animation couldn't be read, starting fresh");
     }
   }
+  if (isNewer(head.project)) notes.push("it was made with a newer version of Pixel Shader, so parts of it may be missing");
   const saved = new Map((project?.layers ?? []).map((l) => [layerId(l.uid), l]));
   const from = project ? upgradeOf(project.settings) : undefined;
 
@@ -524,6 +527,26 @@ export function spriteToDoc(head: SpriteHeader, blobs: Uint8Array[]): { doc: Doc
   doc.settings = clip?.some((x) => x > 0) ? { ...settings, clip } : settings;
   if (picked) notes.push("only the selection animates");
   return { doc, cels, notes };
+}
+
+/**
+ * Whether what a sprite has saved was made with a newer version than this
+ * one: opening it leaves out what this one doesn't know, and writing it back
+ * would lose that for good.
+ */
+export function isNewer(saved: string | null | undefined): boolean {
+  if (!saved) return false;
+  let p: BridgeProject;
+  try {
+    p = JSON.parse(saved) as BridgeProject;
+  } catch {
+    return false;
+  }
+  if (!p || p.app !== "pixel-shader") return false;
+  if (Number(p.v) > 1) return true;
+  const zones: unknown[] = [];
+  if (Array.isArray(p.layers)) for (const l of p.layers) if (l && Array.isArray(l.zones)) zones.push(...l.zones);
+  return madeByNewer(p.settings, zones);
 }
 
 /** The layer data of every layer, the active one included. */
