@@ -4,7 +4,7 @@ import { frameCount } from "../engine/types";
 import { fade, flattenGroup, hasMotion, indexLayers, isGroup, isInside, isPlain, mergedParent, opacityOf, orderTree, type LayerInfo } from "../layers";
 import { packedFx, rle, sanitize, sanitizeSettings, storedSettings, unpackedFx, unrle, upgradeOf, type StoredSettings } from "../persist";
 import type { FxMaps } from "../fx";
-import { exportFrames, insideOf, lightScene, moves, underOf } from "../runtime";
+import { belowOf, exportFrames, insideOf, lightScene, moves, underOf } from "../runtime";
 import type { Doc, LayerData } from "../store";
 import { rlePixels } from "./wire";
 import { MAX_LAYER_PIXELS, MAX_PIXELS } from "../io";
@@ -713,7 +713,7 @@ function resultOf<T>(
         if (!keep) art.add(bake ?? a);
         if (o) fx.add(o);
       }
-    }, underOf(doc, labelsVersion, info, d, inside)).fx;
+    }, underOf(doc, labelsVersion, info, d, inside), { info, below: belowOf(doc, labelsVersion, info) }).fx;
     if (keep) {
       // The drawing stays as it is in the file: only its effects go in, one per frame of it.
       if (lifted) layers.push({ uid: uids.get(info.id)!, frames: [], fx: counted(fx), keep: true });

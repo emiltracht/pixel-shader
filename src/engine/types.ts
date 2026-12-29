@@ -80,6 +80,8 @@ export interface Zone {
   params: Record<string, number>;
   /** Particle / star colour as #rrggbb. */
   color: string;
+  /** More colours a mode can use besides that one, by what they're for (see colourSlots in zoneUI.ts). Absent: worked out from it or the art. */
+  colors?: Record<string, string>;
   /** The preset it was made from, if any (only for its colour and tag in the UI). */
   preset?: string;
   /** Stars: shapes picked from the art to scatter. */

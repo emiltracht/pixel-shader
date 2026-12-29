@@ -141,10 +141,10 @@ for (const [x, y] of [[20, 14], [44, 20], [30, 40], [3, 3]]) add(`paint: the wan
   ["wand", x, y, 0, true, -1, true], ["wand", x, y, 0, true, 40, true], ["wand", x, y, 0, false, 24, true], ["wand", x, y, 0, false, 24, false], ["wand", x, y, 0, false, 0, true],
 ], { blobs: [y > 30 ? FOX.scene : TREE.scene], frames: [] });
 add("paint: colours and shapes from the art", [
-  zone("glow"), ["pickColour", 1, 20, 14, 0], ["zoneInfo"], zone("stars"), ["addShape", 2, 40, 4, 0], ["addShape", 2, 2, 2, 0], ["addShape", 2, 20, 14, 0], ["zoneInfo"], ["found"], ["dropShape", 2, 0], ["setParam", 2, "source", 0], ["found"], ["zoneInfo"],
+  zone("glow"), ["pickColour", 1, "main", 20, 14, 0], ["zoneInfo"], ["pickColour", 1, "outer", 40, 4, 2, true], ["zoneInfo"], ["setColour", 1, "outer", ""], ["pickColour", 1, "main", 58, 2, 0], ["zoneInfo"], ["pickColour", 1, "main", 20, 14, 1, true, { solo: true }], ["pickColour", 1, "outer", 20, 14, 1, true, { original: true }], ["zoneInfo"], zone("stars"), ["addShape", 2, 40, 4, 0], ["addShape", 2, 2, 2, 0], ["addShape", 2, 20, 14, 0], ["zoneInfo"], ["found"], ["dropShape", 2, 0], ["setParam", 2, "source", 0], ["found"], ["zoneInfo"],
 ], { frames: [2] });
-for (const [b, more] of [["relight", []], ["smoke", []], ["particles", [["setParam", 1, "style", 1], ["setParam", 1, "source", 1]]], ["wander", []], ["breathe", []]] as [BehaviourId, Step[]][]) {
-  const ids = b === "wander" ? ["centre"] : b === "breathe" ? ["pivot"] : b === "particles" ? ["place", "end"] : ["place"];
+for (const [b, more] of [["relight", []], ["smoke", []], ["particles", [["setParam", 1, "style", 1], ["setParam", 1, "source", 1]]], ["wander", []], ["breathe", []], ["rays", []], ["rotate", [["setParam", 1, "pivot", 5]]]] as [BehaviourId, Step[]][]) {
+  const ids = b === "wander" ? ["centre"] : b === "breathe" ? ["pivot"] : b === "rays" || b === "rotate" ? ["spot"] : b === "particles" ? ["place", "end"] : ["place"];
   add(`handles: ${b}`, [loop2, zone(b), ...more, ["guides", 0], ...ids.flatMap((id, i): Step[] => [["dragGuide", id, 18.3 + i * 9, 12.6, 0], ["guides", 4]]), ["settings", 0]], { blobs: [artFor(b).scene], frames: [5] });
 }
 add("keys: set, moved, eased, taken away", [

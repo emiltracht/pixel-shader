@@ -1,7 +1,7 @@
 import type { CompiledZone } from "./compile";
 import { getBehaviour, param } from "./behaviours";
 import type { PixelImage, Zone } from "./types";
-import { A, B, G, R, TAU, cycles, hash, hexToPacked, luma, pack } from "./util";
+import { A, B, BAYER, G, R, TAU, cycles, darkerShade, hash, hexToPacked, luma, pack, slotColour } from "./util";
 import { amountGate } from "./sockets";
 import type { Mode } from "./modes";
 import { effectLag } from "./wave";
@@ -16,7 +16,8 @@ import { effectLag } from "./wave";
  * thin out. Their sum is one field (like metaballs), cut into a few hard
  * shades: a light core at the mouth, darker towards the rim. Higher up only
  * the faintest shade is left, and the puffs wear holes until the plume
- * breaks into loose wisps and is gone. Hard steps, never a dither.
+ * breaks into loose wisps and is gone. Hard steps (or, with Edges on Dither,
+ * solid pixels that thin out).
  *
  * The shades are the art's own colours nearest the sky mixed with the
  * smoke's colour (the art's lightest, its darkest for soot, or a picked one),
@@ -164,11 +165,25 @@ export function smokeMouth(s: Smoke, img: PixelImage, mask: Int32Array, deg: num
  * smoke under a yellow moon stays blue), each further from the sky than the
  * last. A picked colour is mixed as it is.
  */
-export function rampFor(s: Smoke, target: number, n: number, picked: boolean) {
-  const key = `${target}|${n}|${picked}`;
+export function rampFor(s: Smoke, target: number, n: number, picked: boolean, shadow: number | null = null, clear = true) {
+  const key = `${target}|${n}|${picked}|${shadow ?? ""}|${clear}`;
   const hit = s.ramps.get(key);
   if (hit) return hit;
-  const bg = s.sky;
+  if (shadow !== null) {
+    // Two colours of your own: even steps from the faint rim to the core.
+    const own = Uint32Array.from({ length: n }, (_, i) => {
+      const t = n === 1 ? 1 : i / (n - 1);
+      return pack(
+        Math.round(R(shadow) + (R(target) - R(shadow)) * t),
+        Math.round(G(shadow) + (G(target) - G(shadow)) * t),
+        Math.round(B(shadow) + (B(target) - B(shadow)) * t),
+      );
+    });
+    s.ramps.set(key, own);
+    return own;
+  }
+  // Over nothing, a picked colour shades into itself rather than into black.
+  const bg = clear && picked && A(s.sky) === 0 ? darkerShade(target, 2) : s.sky;
   const dir = luma(target) >= luma(bg) ? 1 : -1;
   // The sky's hue, as a direction on the red-green / yellow-blue plane.
   const sa = R(bg) - G(bg), sb = (R(bg) + G(bg)) / 2 - B(bg), sl = Math.hypot(sa, sb) || 1;
@@ -214,7 +229,9 @@ export function rampFor(s: Smoke, target: number, n: number, picked: boolean) {
  * faint wisp melts into the sky instead of sitting on it. A picked colour is
  * mixed as it is.
  */
-function seeThrough(s: Smoke, cache: Map<number, number>, bg: number, c: number, key: number, alpha: number, picked: boolean) {
+function seeThrough(s: Smoke, cache: Map<number, number>, bg: number, c: number, key: number, alpha: number, picked: boolean, clear: boolean) {
+  // Over nothing it is simply see-through.
+  if (clear && A(bg) === 0 && picked) return pack(R(c), G(c), B(c), Math.round(alpha * 255));
   const k = bg + key * 4294967296;
   const hit = cache.get(k);
   if (hit !== undefined) return hit;
@@ -278,7 +295,7 @@ export function renderSmoke(
   const lit = P("lighting") * 0.35, litRad = (P("lit") * Math.PI) / 180;
   const lx = lit * Math.cos(litRad), ly = lit * Math.sin(litRad);
   const deg = P("direction");
-  const colours = P("colours");
+  const colours = P("colours"), clear = P("clearSky") === 1;
   const rad = (deg * Math.PI) / 180;
   const ux = Math.cos(rad), uy = -Math.sin(rad);
   // Across the drift: perpendicular to it.
@@ -290,7 +307,7 @@ export function renderSmoke(
   if (!s.palette.length && colours !== 3) return;
   const picked = colours === 3 || (colours !== 1 && s.lightest < 0) || (colours === 1 && s.darkest < 0);
   const target = picked ? (hexToPacked(z.color) | 0xff000000) >>> 0 : s.palette[colours === 1 ? s.darkest : s.lightest];
-  const ramp = rampFor(s, target, shades, picked);
+  const ramp = rampFor(s, target, shades, picked, colours === 3 ? slotColour(z, "shadow") : null, clear);
   if (!ramp.length) return;
 
   // Puffs rise `reach` over two cycles (calm, even at the slowest speed),
@@ -482,6 +499,7 @@ export function renderSmoke(
   // See-through: the faint outer shades most, and all of it more the
   // higher it gets, so the plume melts into the sky as it fades.
   const fade = P("fade");
+  const dither = P("edges") === 1;
   const rampKey = ramp.join();
   let cache = s.mixes.get(rampKey);
   if (!cache) s.mixes.set(rampKey, (cache = new Map()));
@@ -493,10 +511,15 @@ export function renderSmoke(
     const f = Math.min(1, Math.max(0, ((x - sx) * ux + (y - sy) * uy + (sy * uy + sx * ux - back)) / span));
     const rim = ramp.length > 1 ? 1 - i / (ramp.length - 1) : 0.3;
     const alpha = Math.max(0, Math.min(1, 1 - fade * (0.65 * rim + 0.55 * f)));
+    if (dither) {
+      // (Nearly solid is solid: no lone holes in the core.)
+      if (alpha > 0.85 * BAYER[(y & 3) * 4 + (x & 3)]) out[p] = ramp[i];
+      continue;
+    }
     // In 16 steps, so the mixes can be kept.
     const q = Math.round(alpha * 16);
     if (q >= 16) { out[p] = ramp[i]; continue; }
-    out[p] = seeThrough(s, cache, out[p], ramp[i], i * 17 + q, q / 16, picked);
+    out[p] = seeThrough(s, cache, out[p], ramp[i], i * 17 + q, q / 16, picked, clear);
   }
 }
 

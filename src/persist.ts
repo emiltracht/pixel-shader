@@ -4,8 +4,8 @@ import { singleLayer, type Doc, type LayerData, type LayerInfo, type TabState } 
 import type { Key, Zone } from "./engine/types";
 import { EASES, sortKeys } from "./engine/keys";
 import { MAX_LAYER_PIXELS, MAX_PIXELS, blobToPixels, canvasToBlob, pixelsToCanvas } from "./io";
-import { BEHAVIOURS } from "./engine/behaviours";
-import { SPEED_REF } from "./engine/util";
+import { BEHAVIOURS, EFFECTS, getBehaviour, param, readsBelow } from "./engine/behaviours";
+import { COLOUR_SLOTS, SPEED_REF } from "./engine/util";
 import { packFx, splitFx, type FxMaps } from "./fx";
 import { sanitizeGraph, sanitizeSignals } from "./engine/sockets";
 import { MAX_ART_FRAMES, fitLoop, type ArtFrames } from "./artFrames";
@@ -27,8 +27,9 @@ export function sanitize(zones: unknown, labels: Uint8Array, fx: FxMaps, from: U
     name: String(z.name ?? z.behaviour),
     visible: z.visible !== false,
     seed: Number.isFinite(z.seed) ? z.seed : 1,
-    params: boundParams(z.behaviour, rescaleSpeeds(z.behaviour, newDefaults(z.behaviour, typeof z.params === "object" && z.params ? z.params : {}, from.defaults), from.speed)),
+    params: boundParams(z.behaviour, rescaleSpeeds(z.behaviour, newDefaults(z, typeof z.params === "object" && z.params ? z.params : {}, from.defaults), from.speed)),
     color: typeof z.color === "string" && /^#[0-9a-f]{6}$/i.test(z.color) ? z.color : "#fff3a8",
+    colors: sanitizeColours(z.colors),
     stamps: sanitizeStamps(z.stamps),
     tree: Array.isArray(z.tree) ? z.tree.filter((p) => Number.isInteger(p) && p >= 0) : undefined,
     on: Number.isInteger(z.on) ? z.on : undefined,
@@ -150,6 +151,8 @@ export const DEFAULT_CHANGES: { behaviour: string; param: string; from: number; 
   // 8: Particles come out of the whole Area by default (2026-11-24). Not moved:
   // where they come out is a choice, and a Point emitter turned Area is a different picture.
   [],
+  // 9: more ways to style each mode (2026-12-29); see ADDED_PARAMS for what older files keep.
+  [{ behaviour: "shadows", param: "blend", from: 0, to: 1 }],
 ];
 export const DEFAULTS_REV = DEFAULT_CHANGES.length;
 
@@ -159,7 +162,11 @@ export const DEFAULTS_REV = DEFAULT_CHANGES.length;
  * number) that doesn't have the setting gets `old`, so it keeps playing as
  * it did (e.g. rain without the new fading tails and sheets).
  */
-export const ADDED_PARAMS: { since: number; behaviour: string; param: string; old: number }[] = [
+export const ADDED_PARAMS: {
+  since: number; behaviour: string; param: string; old: number;
+  /** Only in zones set so that it shows: `P` reads their settings, `keyed` tells which have keys. */
+  when?: (P: (id: string) => number, keyed: (id: string) => boolean) => boolean;
+}[] = [
   { since: 5, behaviour: "rain", param: "tail", old: 0 },
   { since: 5, behaviour: "rain", param: "sheets", old: 0 },
   { since: 5, behaviour: "rain", param: "bright", old: 0 },
@@ -168,6 +175,13 @@ export const ADDED_PARAMS: { since: number; behaviour: string; param: string; ol
   { since: 6, behaviour: "rays", param: "motes", old: 0 },
   // Particles: older zones are fireflies (Emitter is new).
   { since: 7, behaviour: "particles", param: "style", old: 0 },
+  // Effects on an empty layer kept to it, and a picked colour was drawn flat.
+  ...[...EFFECTS].filter(readsBelow).map((behaviour) => ({ since: 9, behaviour: behaviour as string, param: "beneath", old: 0 })),
+  ...["rain", "snow", "falling", "drip"].map((behaviour) => ({ since: 9, behaviour, param: "shaded", old: 0 })),
+  // Lamps did nothing without darkening or brightening, picked smoke over nothing shaded into black, and a low Twinkle was none.
+  ...["relight", "emit", "wander"].map((behaviour) => ({ since: 9, behaviour, param: "tintAlone", old: 0, when: (P: (id: string) => number) => P("tint") === 1 })),
+  { since: 9, behaviour: "smoke", param: "clearSky", old: 0, when: (P) => P("colours") === 3 },
+  { since: 9, behaviour: "stars", param: "faintTwinkle", old: 0, when: (P, keyed) => P("twinkle") < 0.29 || keyed("twinkle") },
 ];
 
 /** How to bring a saved file's zones up to date. */
@@ -192,10 +206,12 @@ export function upgradeOf(s: unknown): Upgrade {
   };
 }
 
-function newDefaults(behaviour: string, params: Record<string, number>, rev: number) {
+function newDefaults(z: Pick<Zone, "behaviour" | "keys">, params: Record<string, number>, rev: number) {
   if (rev >= DEFAULTS_REV) return params;
+  const { behaviour } = z;
   const out = { ...params };
-  for (const c of ADDED_PARAMS) if (c.behaviour === behaviour && rev < c.since && out[c.param] === undefined) out[c.param] = c.old;
+  const P = (id: string) => param(out, getBehaviour(behaviour), id), keyed = (id: string) => !!z.keys?.[id];
+  for (const c of ADDED_PARAMS) if (c.behaviour === behaviour && rev < c.since && out[c.param] === undefined && (!c.when || c.when(P, keyed))) out[c.param] = c.old;
   // Grass from before Blades: Each blade (the new default) ignores Anchor and
   // Tuft size, so a zone where someone set either keeps cutting tufts.
   const tufts = behaviour === "grass" && rev < 5 && out.blades === undefined &&
@@ -221,6 +237,17 @@ function rescaleSpeeds(behaviour: string, params: Record<string, number>, factor
   // Defaults count too: a zone saved without a speed played at the default.
   for (const p of PER_LOOP.get(behaviour) ?? []) out[p.id] = (Number.isFinite(out[p.id]) ? out[p.id] : p.default) * factor;
   return out;
+}
+
+/** A zone's extra colours: the ones known, as whole hex colours. */
+function sanitizeColours(colors: unknown): Zone["colors"] {
+  if (!colors || typeof colors !== "object") return undefined;
+  const out: Record<string, string> = {};
+  for (const id of COLOUR_SLOTS) {
+    const c = (colors as Record<string, unknown>)[id];
+    if (typeof c === "string" && /^#[0-9a-f]{6}$/i.test(c)) out[id] = c;
+  }
+  return Object.keys(out).length ? out : undefined;
 }
 
 /** Picked star shapes: small, and at most as many as the picker keeps. */

@@ -240,12 +240,13 @@ return function(M)
           c.choices = rt.list(c.options)
           controls[k] = c
         end
-        groups[i] = { title = g.title, controls = controls }
+        groups[i] = { id = g.id, title = g.title, controls = controls }
       end
       local info = api.zoneInfo(S)
       if info then
         info.iconRows = rt.list(info.icon)
         info.stamps = info.shapes and rt.list(info.shapes)
+        info.slots = rt.list(info.colours)
       end
       if not view or not info or not view.info or view.info.id ~= info.id or view.info.mode ~= info.mode then
         scrolls.settings.at, chosen = 0, nil
@@ -258,6 +259,7 @@ return function(M)
         found = info and view and view.info and view.info.id == info.id and view.found or "", searched = info == nil,
       }
       rev = rev + 1
+      if canvas then canvas.looked() end
     end
     -- Settings with keys, as they are at the frame shown.
     local function follow()
@@ -627,14 +629,14 @@ return function(M)
       local r, g, b = hex:match("^#(%x%x)(%x%x)(%x%x)")
       return Color { r = tonumber(r, 16), g = tonumber(g, 16), b = tonumber(b, 16) }
     end
-    local function setColour()
+    local function setColour(slot)
       local z = view.info
-      local d = Dialog { title = "Colour", parent = dlg }
+      local d = Dialog { title = slot.label, parent = dlg }
       d:color {
-        id = "c", color = colourOf(z.colour),
+        id = "c", color = colourOf(slot.hex ~= "" and slot.hex or "#ffffff"),
         onchange = function()
           local c = d.data.c
-          change("colour", function() api.setColour(S, z.id, string.format("#%02x%02x%02x", c.red, c.green, c.blue)) end)
+          change("colour:" .. slot.id, function() api.setColour(S, z.id, slot.id, string.format("#%02x%02x%02x", c.red, c.green, c.blue)) end)
         end,
       }
       d:button { text = "OK", focus = true }
@@ -1022,24 +1024,35 @@ return function(M)
           share(P, cx, yy, full, list)
           yy = yy + ROW + 1
         end
-        if z.colour ~= "" then
-          label(P, x, yy, "Colour")
-          local picking = canvas.tool == "picker" and canvas.picking == "colour"
-          P.button(cx + full - 17, yy, 17, { name = "pick colour", icon = "picker", on = picking, click = function() canvas.pick("colour") end, hint = "Take a colour from the art (I)." })
-          local sw = #SWATCHES * 11
-          local first = math.max(20, full - 19 - sw)
-          P.button(cx, yy, first, { name = "colour", text = "", click = setColour })
-          P.fill(cx + 3, yy + 3, first - 6, ROW - 7, colourOf(z.colour))
-          for i, hex in ipairs(SWATCHES) do
-            local sx = cx + first + 1 + (i - 1) * 11
-            if sx + 10 > cx + full - 17 then break end
-            if hex == z.colour:lower() then P.fill(sx, yy + 1, 10, ROW - 3, "text") end
-            P.fill(sx + 1, yy + 2, 8, ROW - 5, colourOf(hex))
-            P.on(sx, yy, 11, ROW, { name = "swatch " .. hex, click = function() change(nil, function() api.setColour(S, z.id, hex) end) end })
+        local function colourRows()
+          for _, slot in ipairs(z.slots) do
+            local main = slot.id == "main"
+            local tag = main and "" or " " .. slot.id
+            label(P, x, yy, slot.label)
+            local picking = canvas.tool == "picker" and canvas.picking == "colour" and canvas.slot == slot.id
+            P.button(cx + full - 17, yy, 17, { name = "pick colour" .. tag, icon = "picker", on = picking, click = function() canvas.pick("colour", slot.id) end,
+              hint = main and "Take a colour from the art, on any layer (I)." or "Take a colour from the art, on any layer." })
+            local drop = not main and slot.set
+            local first = main and math.max(20, full - 19 - #SWATCHES * 11) or full - 18 - (drop and 17 or 0)
+            P.button(cx, yy, first, { name = "colour" .. tag, text = slot.hex == "" and (slot.id:match("^c%d$") and "Add" or "Auto") or "", click = function() setColour(slot) end })
+            if slot.hex ~= "" then P.fill(cx + 3, yy + 3, first - 6, ROW - 7, colourOf(slot.hex)) end
+            if drop then
+              P.button(cx + full - 34, yy, 17, { name = "clear colour" .. tag, icon = "cross", click = function() change(nil, function() api.setColour(S, z.id, slot.id, "") end) end, hint = "Leave it to be worked out." })
+            end
+            if main then
+              for i, hex in ipairs(SWATCHES) do
+                local sx = cx + first + 1 + (i - 1) * 11
+                if sx + 10 > cx + full - 17 then break end
+                if hex == slot.hex:lower() then P.fill(sx, yy + 1, 10, ROW - 3, "text") end
+                P.fill(sx + 1, yy + 2, 8, ROW - 5, colourOf(hex))
+                P.on(sx, yy, 11, ROW, { name = "swatch " .. hex, click = function() change(nil, function() api.setColour(S, z.id, "main", hex) end) end })
+              end
+            end
+            yy = yy + ROW + 1
           end
-          yy = yy + ROW + 1
         end
-        if z.stamps then
+        local function shapeRow()
+          if not z.stamps then return end
           label(P, x, yy + 1, "Shapes", "Small shapes from the art to scatter. Click one to drop it.")
           local sx = cx
           for i, t in ipairs(z.stamps) do
@@ -1051,7 +1064,7 @@ return function(M)
             P.on(sx, yy, 15, 16, { name = "shape " .. i, hint = "Drop this shape.", click = function() change(nil, function() api.dropShape(S, z.id, i - 1) end) end })
             sx = sx + 15
           end
-          P.button(cx + full - 17, yy + 1, 17, { name = "pick shape", icon = "picker", on = canvas.tool == "picker" and canvas.picking == "shape", click = function() canvas.pick("shape") end, hint = "Pick a small shape in the art." })
+          P.button(cx + full - 17, yy + 1, 17, { name = "pick shape", icon = "picker", on = canvas.tool == "picker" and canvas.picking == "shape", click = function() canvas.pick("shape") end, hint = "Pick a small shape in the art, on any layer." })
           yy = yy + 18
         end
         if view.found ~= "" then
@@ -1099,6 +1112,10 @@ return function(M)
               yy = yy + ROW
             end
             yy = yy + 1
+          end
+          if g.id == "look" then
+            colourRows()
+            shapeRow()
           end
         end
         if z.mix then
@@ -1184,6 +1201,7 @@ return function(M)
       elseif ev.code == "Escape" then
         -- Drops what's being drawn, then the tool, then what's selected; after that it closes the window.
         if canvas.cancel() then paint()
+        elseif canvas.tool == "picker" then canvas.endPick()
         elseif canvas.tool ~= "select" then canvas.setTool("select")
         elseif z then select(nil)
         else used = false end
@@ -1243,7 +1261,7 @@ return function(M)
       api = api, rt = rt, S = S, prefs = prefs, change = change, wake = wake, say = say, repaint = paint,
       setLayer = setLayer, select = select,
       view = function() return view end, at = function() return at end, rev = function() return rev end, artRev = function() return artRev end,
-      mouse = function() return mouse end,
+      mouse = function() return mouse end, solo = function() return solo and view.info ~= nil end,
     }
     look()
 

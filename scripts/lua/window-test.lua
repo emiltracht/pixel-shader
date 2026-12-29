@@ -423,6 +423,14 @@ part("selecting", function()
   check("the handles are the selected zone's", table.concat(both, ", ") == "handle pivot, handle place, handle pivot, handle place", table.concat(both, ", "))
   shot(d, "relight-over-breathe")
 
+  -- The eyedropper is for the zone it was taken up for: with another one selected it's put away.
+  d.key("KeyI")
+  d.picture()
+  local picking = d.find("pick done") ~= nil
+  pick("Breathe")
+  check("the eyedropper stays with its zone", picking and d.find("pick done") == nil)
+  pick("Relight")
+
   -- The circle goes along while the lamp is dragged.
   local h, c = d.find("handle place"), d.widgets.view
   local ring = d.find("ring")

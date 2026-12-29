@@ -2,8 +2,11 @@ import { CARRIERS, clipBase, getBehaviour, isClipped, isWholeLayer, param, stack
 import { POCKET, edgeDistance, seedEdgeDistance, type CompiledZone } from "./compile";
 import type { BehaviourId, PixelImage, Zone } from "./types";
 import { composite } from "./blend";
-import { A, SPEED_REF, TAU, blend, clamp, colorDist, cycles, hash, pack, repainted, sameAsStamp, setLoopSeconds, snap, stampOf, standsFor, stepped, type PictureStamp } from "./util";
-import { renderClassic, setLive } from "./classic";
+import {
+  A, SPEED_REF, TAU, blend, clamp, colorDist, cycles, darkerShade, hash, hexToPacked, luma, mixColour, pack, repainted, sameAsStamp, setLoopSeconds, slotColour, snap,
+  stampOf, standsFor, stepped, type PictureStamp,
+} from "./util";
+import { applyFades, renderClassic, setLive, startFades } from "./classic";
 import { AIR } from "./blades";
 import { renderShine } from "./shine";
 import { renderLetters } from "./letters";
@@ -524,6 +527,7 @@ function renderPass(
 
   // 2. Pieces (each at its own moment while feathering)
   const phase = ph;
+  startFades();
   for (const [z, c] of active) {
     if (drawsOverlay(z.behaviour)) continue;
     const ph = zph(z, phase);
@@ -552,6 +556,7 @@ function renderPass(
   else if (deferredGaps) {
     for (let p = 0; p < out.length; p++) if (out[p] === UNCOVERED) out[p] = pending[p];
   }
+  applyFades(out);
 
   // 3. Particles
   // Effects clipped to a zone draw right after it, on what it drew.
@@ -583,8 +588,9 @@ function renderPass(
 
 let unmixed = new Uint32Array(0);
 /** Before an effect with its own Opacity or Blend draws: what was there (false: it has neither). */
+const plainMix = (z: Zone) => (z.opacity ?? 255) >= 255 && (z.blend ?? "normal") === "normal";
 function keepUnmixed(z: Zone, out: Uint32Array) {
-  if ((z.opacity ?? 255) >= 255 && (z.blend ?? "normal") === "normal") return false;
+  if (plainMix(z)) return false;
   if (unmixed.length < out.length) unmixed = new Uint32Array(out.length);
   unmixed.set(out);
   return true;
@@ -595,13 +601,15 @@ function keepUnmixed(z: Zone, out: Uint32Array) {
  * was there by its Opacity.
  */
 function mixOver(z: Zone, out: Uint32Array) {
+  const mix = mixer(z, out.length);
+  for (let p = 0; p < out.length; p++) if (out[p] !== unmixed[p]) out[p] = mix(unmixed[p], out[p], p);
+}
+function mixer(z: Zone, size: number) {
   const op = (z.opacity ?? 255) / 255, mode = z.blend ?? "normal";
   // Where this layer is see-through, the mode works on what the layers below show there.
-  const b = belowNow(), under = b?.length === out.length ? b : null;
-  for (let p = 0; p < out.length; p++) {
-    const was = unmixed[p];
-    let now = out[p];
-    if (now === was) continue;
+  const b = belowNow(), under = b?.length === size ? b : null;
+  return (was: number, now: number, p: number) => {
+    if (now === was) return now;
     // The mode on its colour alone: its own see-through then counts once, below.
     if (mode !== "normal" && A(now) > 0) {
       const back = under && A(was) < 255 ? composite(under[p], was, "normal") : was;
@@ -610,8 +618,8 @@ function mixOver(z: Zone, out: Uint32Array) {
     // Premultiplied, so a pixel going see-through fades out rather than keeping its colour.
     const a = A(was) + (A(now) - A(was)) * op;
     const ch = (s: number) => (a > 0 ? Math.round((((was >> s) & 255) * A(was) * (1 - op) + ((now >> s) & 255) * A(now) * op) / a) : 0);
-    out[p] = a > 0 ? pack(ch(0), ch(8), ch(16), Math.round(a)) : 0;
-  }
+    return a > 0 ? pack(ch(0), ch(8), ch(16), Math.round(a)) : 0;
+  };
 }
 
 /** What `out` held before an effect with a plugged Reach drew. */
@@ -689,14 +697,14 @@ function renderClipped(img: PixelImage, above: [Zone, CompiledZone][], ph: numbe
   // clock (Time), and its Reach and Pulse say where it may light.
   const lamp = ([z, c]: [Zone, CompiledZone]) => {
     const t = retime(z, ph);
-    return { z, lit: stateOf(c, "relight")!, lag: effectLag(img, z, c), ph: t, keep: fadesReach(z) ? thinGate(img, z, c, t) : null };
+    return { z, lit: stateOf(c, "relight")!, lag: effectLag(img, z, c), ph: t, keep: fadesReach(z) ? thinGate(img, z, c, t) : null, mix: (z.blend ?? "normal") === "normal" ? null : mixer({ ...z, opacity: 255 }, n), share: (z.opacity ?? 255) / 255 };
   };
   const lamps = above.filter(([z, c]) => z.behaviour === "relight" && stateOf(c, "relight"));
   let lampsDone = false;
   for (const [z, c] of above) {
     const sh = stateOf(c, "shine");
     if (z.behaviour === "relight" && !lampsDone && lamps.length) {
-      // shortcut: clipped relights light together, so their Opacity and Blend aren't applied; split them when someone asks.
+
       renderRelightClipped(img, lamps.map(lamp), drawn, out);
       lampsDone = true;
     } else if (z.behaviour === "shine" && sh) {
@@ -950,11 +958,15 @@ function splat(img: PixelImage, z: Zone, c: CompiledZone, ph: number, out: Uint3
 
   // Per-pixel colour effects (water glints, shimmer).
   let pixelShift: ((i: number) => number) | null = null;
+  /** The colour pixelShift wants for this pixel instead of a step along the ramp (a glint in a picked colour); -1: none. */
+  let painted = -1;
   if (z.behaviour === "water") {
     const amount = P("glints");
     const rings = ripples(z, c, ph);
     if (amount > 0 || rings) {
       const gs = cycles(P("glintSpeed"));
+      const dash = Math.max(1, Math.round(P("glintSize")));
+      const gold = P("glintColours") === 1 ? hexToPacked(z.color) : -1;
       // Glints are short horizontal dashes (2–3 px share one key) that wink
       // on briefly. Only a sparse subset of the brighter half takes part,
       // and the very brightest pixels may dip instead.
@@ -966,10 +978,13 @@ function splat(img: PixelImage, z: Zone, c: CompiledZone, ph: number, out: Uint3
         if (amount <= 0 || c.lumRank[i] < 0.5) return 0;
         const x = xs[i];
         const y = ys[i];
-        const key = hash(Math.floor((x + y * 5) / 3), y, z.seed);
+        const key = hash(Math.floor((x + y * 5) / dash), y, z.seed);
         if (key > amount * 0.35) return 0;
         const s = Math.sin(TAU * (gs * ph + key * 97.0));
-        if (s > 0.6) return 1;
+        if (s > 0.6) {
+          painted = gold;
+          return 1;
+        }
         if (s < -0.85 && c.lumRank[i] > 0.9) return -1;
         return 0;
       };
@@ -983,14 +998,11 @@ function splat(img: PixelImage, z: Zone, c: CompiledZone, ph: number, out: Uint3
     const lambda = Math.max(1, P("waveLength"));
     const vari = P("variation");
     const delay = P("delay");
-    pixelShift = (i) =>
-      snap(
-        I *
-          Math.sin(
-            TAU *
-              (cyc * ph + delay - (xs[i] * dx + ys[i] * dy) / lambda + vari * 0.6 * hash(px[i], z.seed)),
-          ),
-      );
+    const way = P("shift");
+    pixelShift = (i) => {
+      const s = Math.sin(TAU * (cyc * ph + delay - (xs[i] * dx + ys[i] * dy) / lambda + vari * 0.6 * hash(px[i], z.seed)));
+      return snap(I * (way === 0 ? s : (way === 1 ? 0.5 : -0.5) * (1 + s)));
+    };
   }
 
   const clip = z.behaviour === "water";
@@ -1057,8 +1069,9 @@ function splat(img: PixelImage, z: Zone, c: CompiledZone, ph: number, out: Uint3
     }
 
     let s = m.shift[k];
+    painted = -1;
     if (pixelShift) s += pixelShift(i);
-    const col = shade(c, img.data[px[i]], s, i);
+    const col = painted >= 0 ? painted : shade(c, img.data[px[i]], s, i);
     if (wave) {
       sdx[i] = dx;
       sdy[i] = dy;
@@ -1103,7 +1116,8 @@ function ripples(z: Zone, c: CompiledZone, ph: number) {
     const key = y * 65536 + x;
     if ((lit.get(key) ?? 0) < k) lit.set(key, k);
   };
-  const FLAT = 0.4;
+  const FLAT = param(z.params, def, "ringShape") === 1 ? 1 : 0.4;
+  const far = param(z.params, def, "perspective");
   for (let j = 0; j < count; j++) {
     const u = cyc * ph + j / count + (0.5 * hash(z.seed, j, 11)) / count;
     const t = (u - Math.floor(u)) / 0.8;
@@ -1116,7 +1130,7 @@ function ripples(z: Zone, c: CompiledZone, ph: number) {
       continue;
     }
     // A clean one-pixel ellipse, brighter while young, breaking up as it fades.
-    const r = Math.max(1, size * (1 - hash(z.seed, j, 13) * 0.4) * t);
+    const r = Math.max(1, size * (1 - hash(z.seed, j, 13) * 0.4) * t * (far > 0 ? nearness(c, y0, far) : 1));
     const k = t < 0.45 ? 2 : 1;
     const steps = Math.max(8, Math.ceil(TAU * r * 1.5));
     for (let a = 0; a < steps; a++) {
@@ -1128,6 +1142,11 @@ function ripples(z: Zone, c: CompiledZone, ph: number) {
   }
   if (!lit.size) return null;
   return (x: number, y: number) => lit.get(y * 65536 + x) ?? 0;
+}
+
+/** Water, Perspective: how close to you row `y` is, from the area's far edge (1 - 0.8 of Perspective) to its near one (1). */
+function nearness(c: CompiledZone, y: number, far: number) {
+  return 1 - 0.8 * far * (1 - (y - c.bbox.y0) / Math.max(1, c.bbox.y1 - c.bbox.y0));
 }
 
 /** Whether a swaying zone's wave runs along each plant's stem (pieceMotion). */
@@ -1340,14 +1359,18 @@ function pieceMotion(img: PixelImage, z: Zone, c: CompiledZone, ph: number, wave
       const lambda = Math.max(1, P("waveLength"));
       const vari = P("variation");
       const band = Math.max(1, Math.round(P("band")));
+      const far = P("perspective"), H = Math.max(1, c.bbox.y1 - c.bbox.y0);
       for (let j = 0; j < n; j++) {
         const k = pieceOf(j);
         const y = c.bbox.y0 + k * band;
-        const phase = cyc * ph + delay - y / lambda + vari * (c.pieceRand[(k * 3) % c.pieceRand.length] - 0.5) * 0.6 - lagOf(j);
+        // Perspective: crests bunch up toward the far edge (the row's distance with each row as deep as it looks), and move less.
+        const near = far > 0 ? nearness(c, y, far) : 1;
+        const crest = far > 0 ? (H * Math.log(near / (1 - 0.8 * far))) / (0.8 * far * lambda) : y / lambda;
+        const phase = cyc * ph + delay - crest + vari * (c.pieceRand[(k * 3) % c.pieceRand.length] - 0.5) * 0.6 - lagOf(j);
         if (ripple) {
           pl.x = (c.bbox.x0 + c.bbox.x1) / 2; pl.y = y; pl.r = c.pieceRand[(k * 3) % c.pieceRand.length];
         }
-        ox[j] = amp * envOf(j) * (ripple ? ripple(phase, pl) : Math.sin(TAU * phase));
+        ox[j] = amp * near * envOf(j) * (ripple ? ripple(phase, pl) : Math.sin(TAU * phase));
       }
       break;
     }
@@ -1356,6 +1379,7 @@ function pieceMotion(img: PixelImage, z: Zone, c: CompiledZone, ph: number, wave
       const steps = cycles(P("speed"));
       const jitter = P("jitter");
       const vari = P("variation");
+      const way = P("shift");
       for (let j = 0; j < n; j++) {
         const k = pieceOf(j);
         // Wave: each flicker sweeps through the piece, slice after slice.
@@ -1364,7 +1388,7 @@ function pieceMotion(img: PixelImage, z: Zone, c: CompiledZone, ph: number, wave
         const own = c.pieceRand[k * 3] < vari;
         const key = own ? k + 1 : 0;
         const r = hash(z.seed, key, step);
-        shift[j] = clamp(Math.round((r * 2 - 1) * (I + 0.49)), -I, I);
+        shift[j] = way === 0 ? clamp(Math.round((r * 2 - 1) * (I + 0.49)), -I, I) : (way === 1 ? 1 : -1) * clamp(Math.round(r * (I + 0.98) - 0.49), 0, I);
         oy[j] = -jitter * envOf(j) * hash(z.seed + 17, key, step);
       }
       break;
@@ -1610,6 +1634,14 @@ function fire(img: PixelImage, z: Zone, c: CompiledZone, ph: number, out: Uint32
   const I = Math.round(P("intensity"));
   const vari = P("variation");
   const width = Math.max(1, Math.round(P("tongue")));
+  const recolour = P("colours") === 1 ? flameColours(z, c) : null;
+  if (recolour) {
+    // What the flame uncovers is flame too (Gap fill: Original).
+    for (const p of c.mask) {
+      out[p] = recolour.get(out[p]) ?? out[p];
+      if (out[p] === UNCOVERED && p < pending.length) pending[p] = recolour.get(pending[p]) ?? pending[p];
+    }
+  }
   for (let i = 0; i < px.length; i++) {
     const hgt = wa[i]; // 0 at the base, 1 at the tips
     const x = xs[i];
@@ -1629,8 +1661,27 @@ function fire(img: PixelImage, z: Zone, c: CompiledZone, ph: number, out: Uint32
     const nx = x + dx;
     const ny = y + dy;
     if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
-    out[ny * w + nx] = shade(c, img.data[px[i]], s, i);
+    const col = shade(c, img.data[px[i]], s, i);
+    out[ny * w + nx] = recolour?.get(col) ?? col;
   }
+}
+
+/** Fire in colours of your own: each of the flame's colours, by its brightness, on a ramp from the edge colour through the middle one to the core. */
+function flameColours(z: Zone, c: CompiledZone) {
+  const core = hexToPacked(z.color);
+  const edge = slotColour(z, "edge") ?? darkerShade(core, 3), middle = slotColour(z, "middle") ?? mixColour(edge, core, 0.55);
+  let lo = Infinity, hi = -Infinity;
+  for (const i of c.pal) {
+    lo = Math.min(lo, luma(c.palette[i]));
+    hi = Math.max(hi, luma(c.palette[i]));
+  }
+  const map = new Map<number, number>();
+  for (const col of c.palette) {
+    if (A(col) < 255) continue;
+    const t = hi > lo ? clamp((luma(col) - lo) / (hi - lo), 0, 1) : 1;
+    map.set(col, t < 0.5 ? mixColour(edge, middle, t * 2) : mixColour(middle, core, t * 2 - 1));
+  }
+  return map;
 }
 
 /**

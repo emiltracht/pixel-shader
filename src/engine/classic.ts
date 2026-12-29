@@ -1,7 +1,7 @@
 import { getBehaviour, param } from "./behaviours";
 import type { CompiledZone } from "./compile";
 import type { PixelImage, Zone } from "./types";
-import { A, TAU, clamp, cycles, hash, luma, sameAsStamp, snap, stampOf, stepped, type PictureStamp } from "./util";
+import { A, TAU, clamp, cycles, hash, luma, pack, sameAsStamp, snap, stampOf, stepped, type PictureStamp } from "./util";
 import { bandAt, waveField } from "./wave";
 import { plug, type Place } from "./sockets";
 
@@ -179,6 +179,21 @@ interface Plan {
   at: (x: number, y: number) => number;
 }
 let pcol = 0;
+
+/** Dissolve, Fade: pixels half gone this frame, how much of each is left. They're mixed in once it's known what shows behind them. */
+const fading: { p: number; col: number; left: number }[] = [];
+/** Before a frame's pieces are drawn. */
+export const startFades = () => void (fading.length = 0);
+/** Once the gaps are decided: the half-gone pixels over what shows there. */
+export function applyFades(out: Uint32Array) {
+  for (const { p, col, left } of fading) {
+    const was = out[p];
+    const a = A(was) + (A(col) - A(was)) * left;
+    const ch = (s: number) => (a > 0 ? Math.round((((was >> s) & 255) * A(was) * (1 - left) + ((col >> s) & 255) * A(col) * left) / a) : 0);
+    out[p] = a > 0 ? pack(ch(0), ch(8), ch(16), Math.round(a)) : 0;
+  }
+  fading.length = 0;
+}
 
 function drawClassic(img: PixelImage, z: Zone, T: Target, c: CompiledZone, ph: number, out: Uint32Array, vary: Vary) {
   const { w, h } = img;
@@ -404,7 +419,12 @@ function plan(img: PixelImage, z: Zone, T: Target, ph: number, vary: Vary): Plan
       const amp = P("strength");
       const top = P("anchor") === 1; // anchored at the top (hanging)
       const stiff = P("stiffness");
-      const d = amp * eased(sh ? sh(t) : Math.sin(TAU * t), dwell);
+      const toward = P("toward"), gust = P("gusts");
+      let s = sh ? sh(t) : Math.sin(TAU * t);
+      // Pushed over to one side, it comes back to rest instead of swinging past it.
+      if (toward) s = (toward === 1 ? 0.5 : -0.5) * (1 + s);
+      const wind = gust > 0 ? 1 - gust * (0.5 + 0.5 * Math.cos(TAU * (cycles(1) * ph + delay))) : 1;
+      const d = amp * wind * eased(s, dwell);
       const M = Math.max(1, Math.round(amp));
       const height = Math.max(1, y1 - y0);
       const m = M + 1;
@@ -430,8 +450,9 @@ function plan(img: PixelImage, z: Zone, T: Target, ph: number, vary: Vary): Plan
       // Spin with a drawn Motion: how far round it is (0..1) over each turn.
       const th = spin ? cw * TAU * (sh ? Math.floor(ph * cyc + delay) + sh(ph * cyc + delay) : ph * cyc + delay)
         : ((P("angle") * Math.PI) / 180) * eased(sh ? sh(t) : Math.sin(TAU * t), dwell);
-      const cx = pivot === 3 ? x0 : pivot === 4 ? x1 + 1 : (x0 + x1 + 1) / 2;
-      const cy = pivot === 1 ? y0 : pivot === 2 ? y1 + 1 : (y0 + y1 + 1) / 2;
+      // (Placed: the middle of the pixel its marker is on.)
+      const cx = pivot === 5 ? Math.round(P("pivotX") * (img.w - 1)) + 0.5 : pivot === 3 ? x0 : pivot === 4 ? x1 + 1 : (x0 + x1 + 1) / 2;
+      const cy = pivot === 5 ? Math.round(P("pivotY") * (img.h - 1)) + 0.5 : pivot === 1 ? y0 : pivot === 2 ? y1 + 1 : (y0 + y1 + 1) / 2;
       // Below half a pixel of travel anywhere, the art is untouched.
       const R = Math.hypot(Math.max(cx - x0, x1 + 1 - cx), Math.max(cy - y0, y1 + 1 - cy));
       if (R * 2 * Math.abs(Math.sin(th / 2)) < 0.5) return copyZone(img, T);
@@ -556,7 +577,9 @@ function plan(img: PixelImage, z: Zone, T: Target, ph: number, vary: Vary): Plan
       const squash = P("squash");
       const vol = P("volume");
       const contact = 0.28;
-      const u = t - Math.floor(t);
+      // Pause: the hop takes the first part of the cycle, then it stands still.
+      const pause = clamp(P("pause"), 0, 0.9);
+      const u = pause > 0 ? Math.min(1, (t - Math.floor(t)) / (1 - pause)) : t - Math.floor(t);
       let lift = 0;
       let s = 0; // + stretch, - squash
       if (sh) {
@@ -590,6 +613,17 @@ function plan(img: PixelImage, z: Zone, T: Target, ph: number, vary: Vary): Plan
       const level = sh ? clamp(sh(u), 0, 1)
         : u < outAt ? 0 : u < outAt + fade ? (u - outAt) / fade : u < outAt + fade + gone ? 1 : 1 - (u - outAt - fade - gone) / fade;
       if (level <= 0) return copyZone(img, T);
+      if (P("pattern") === 4) {
+        const { w, data } = img;
+        return {
+          box: [x0, y0, x1, y1],
+          at: (x, y) => {
+            const p = y * w + x;
+            if (level < 1 && T.has(p) && A(data[p]) > 0) fading.push({ p, col: data[p], left: 1 - level });
+            return -1;
+          },
+        };
+      }
       // Burn: a wipe with a charred band and a glowing edge on the way out,
       // embers lifting off it; it comes back as a plain dither.
       const burning = P("pattern") === 3 && (sh ? sh(u + 0.01) >= sh(u) : u < outAt + fade);
@@ -604,7 +638,8 @@ function plan(img: PixelImage, z: Zone, T: Target, ph: number, vary: Vary): Plan
       const span = Math.max(1, hi - lo);
       // Burn: the front's bands, in turn units: glowing first, then charred.
       const px1 = 0.8 / span;
-      const GLOW = 1 * px1, CHAR = 2.5 * px1;
+      const wide = Math.max(1, P("edge"));
+      const GLOW = wide * px1, CHAR = (wide + 1.5) * px1;
       const front = burning ? level * (1 + CHAR) - CHAR : level;
       const glowMode = P("glow"); // 0 fire, 1 from the art, 2 pick
       const cols = burning ? burnColours(img, glowMode === 2 ? z.color : null, glowMode === 0) : null;

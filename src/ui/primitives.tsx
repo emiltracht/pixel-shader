@@ -355,6 +355,7 @@ export function Segmented<T extends string | number>({
   className,
   size = "md",
   label,
+  columns,
 }: {
   value: T;
   options: { value: T; label: ReactNode; title?: string }[];
@@ -363,8 +364,12 @@ export function Segmented<T extends string | number>({
   size?: "sm" | "md";
   /** What the choice is about, for screen readers. */
   label?: string;
+  /** Options that don't fit on one row: this many side by side. */
+  columns?: number;
 }) {
   const ref = useRef<HTMLDivElement>(null);
+  // The last one fills what's left of its row.
+  const over = columns ? options.length % columns : 0;
   // A radio group the standard way: one tab stop on the chosen option, arrow keys move and choose.
   const move = (d: number) => {
     const i = options.findIndex((o) => o.value === value);
@@ -375,7 +380,8 @@ export function Segmented<T extends string | number>({
   return (
     <div
       ref={ref}
-      className={cn("flex border border-edge-strong", className)}
+      className={cn("border border-edge-strong", columns ? "grid gap-px bg-edge-strong" : "flex", className)}
+      style={columns ? { gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` } : undefined}
       role="radiogroup"
       aria-label={label}
       onKeyDown={(e) => {
@@ -386,22 +392,25 @@ export function Segmented<T extends string | number>({
         move(d);
       }}
     >
-      {options.map((o) => (
+      {options.map((o, i) => (
         <button
           key={String(o.value)}
           type="button"
           role="radio"
+          style={over && i === options.length - 1 ? { gridColumn: `span ${columns! - over + 1}` } : undefined}
           aria-checked={o.value === value}
           tabIndex={o.value === value ? 0 : -1}
           title={o.title}
           onClick={() => onChange(o.value)}
           className={cn(
             // Five or more options share the width with less padding, so they fit the narrow panel.
-            "flex-1 whitespace-nowrap transition-colors not-first:border-l not-first:border-edge-strong",
+            "flex-1 whitespace-nowrap transition-colors",
+            !columns && "not-first:border-l not-first:border-edge-strong",
             options.length > 4 ? "px-1" : "px-2",
             size === "sm" ? "h-6 text-micro pointer-coarse:h-9" : "h-7 text-mini pointer-coarse:h-10",
             // The chosen one reads at a glance: a filled cell with a mint bar along its bottom.
-            o.value === value ? "bg-accent/15 font-medium text-accent shadow-[inset_0_-2px_0_var(--color-accent)]" : "text-muted hover:bg-elevated hover:text-fg",
+            o.value === value ? cn("font-medium text-accent shadow-[inset_0_-2px_0_var(--color-accent)]", columns ? "bg-[color-mix(in_srgb,var(--color-accent)_15%,var(--color-void))]" : "bg-accent/15")
+              : cn("text-muted hover:bg-elevated hover:text-fg", !!columns && "bg-void"),
           )}
         >
           {o.label}
@@ -787,7 +796,7 @@ export function Popover({
     const opener = document.activeElement as HTMLElement | null;
     const el = ref.current;
     if (el && !el.contains(document.activeElement)) {
-      const first = el.querySelector<HTMLElement>("input, button:not(:disabled), [tabindex='0'], a[href]");
+      const first = el.querySelector<HTMLElement>("[data-first]") ?? el.querySelector<HTMLElement>("input, button:not(:disabled), [tabindex='0'], a[href]");
       first?.focus({ preventScroll: true });
     }
     return () => {

@@ -7,6 +7,7 @@ import { frameCount, type BehaviourId, type Ease, type Key, type Zone } from "..
 import { playhead, useStore } from "../store";
 import { Hint, IconButton, Segmented, Tip, cn, iconUnit } from "../ui/primitives";
 import { ChevronIcon, TrashIcon } from "../ui/icons";
+import { atMost } from "../zoneUI";
 
 /**
  * Keyframes in the UI (the engine side is engine/keys.ts).
@@ -201,7 +202,7 @@ export function KeyLanes({ left, width }: { left: number; width: number }) {
   const def = getBehaviour(zone.behaviour);
   // Nothing keyed yet: key a setting from here, or with the ◆ beside it in the inspector.
   if (!ids.length) {
-    const can = def.params.filter((p) => keyable(p) && paramVisible(p, zone.params, def));
+    const can = def.params.filter((p) => keyable(p) && paramVisible(p, atMost(zone).params, def));
     return (
       <div className="absolute inset-x-0 bottom-full z-20 flex min-h-11 flex-wrap items-center gap-x-2 gap-y-1.5 border-t border-edge bg-surface/95 py-2 pr-3 backdrop-blur-sm" style={{ paddingLeft: left }}>
         <span className="mr-1 text-small text-soft">Key a setting at frame {frame + 1}:</span>

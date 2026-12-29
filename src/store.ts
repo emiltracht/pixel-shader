@@ -11,7 +11,7 @@ import { graphForMode } from "./engine/sockets";
 import { fitLoop, onePass, readArt, type ArtFrames } from "./artFrames";
 import { count } from "./stats";
 import { usePrefs } from "./shortcuts";
-
+import { withColour } from "./zoneUI";
 /** Settings → Stacking: painting a moving zone takes pixels from the others, and zones stack to ride each other (the old way). */
 export const stackingOn = () => usePrefs.getState().stacking;
 
@@ -202,8 +202,14 @@ interface State extends Doc {
   settingsOpen: boolean;
   /** Picker callback target: which zone's colour the eyedropper sets. */
   pickingFor: number | null;
-  /** What the picker picks: a colour, or a star shape from the art. */
+  /** What the picker picks: a colour, or a shape from the art. */
   pickMode: "colour" | "stamp";
+  /** Which of the zone's colours (see colourSlots in zoneUI.ts). */
+  pickSlot: string;
+  /** The tool to go back to. */
+  pickFrom: Tool;
+  /** The zones with the colour under the picker, shown while they're still `of`; not part of the document. */
+  pickPreview: { of: Zone[]; zones: Zone[]; hex: string } | null;
 
   toast: { text: string; id: number; action?: ToastAction; error?: boolean } | null;
 
@@ -266,7 +272,8 @@ interface State extends Doc {
   /** Add a zone; with a preset, its settings and name are used. With `on`, stacked on that zone. */
   addZone: (behaviour: BehaviourId, preset?: Preset, on?: number) => void;
   selectZone: (id: number | null) => void;
-  updateZone: (id: number, patch: Partial<Zone>, tag?: string) => void;
+  /** `tag`: changes in a row with the same one are one undo step (by default, those to the same fields); null: a step of its own. */
+  updateZone: (id: number, patch: Partial<Zone>, tag?: string | null) => void;
   setParam: (id: number, key: string, value: number) => void;
   resetParams: (id: number) => void;
   /** Keyframes (see engine/keys.ts): a key at loop time `t`, new or changed. */
@@ -313,6 +320,12 @@ interface State extends Doc {
   setSettings: (patch: Partial<SceneSettings>) => void;
 
   setTool: (t: Tool) => void;
+  /** Pick from the art: a colour for one of the zone's slots, or shapes for it. */
+  startPick: (id: number, mode: "colour" | "stamp", slot?: string) => void;
+  /** Back to the tool from before picking. */
+  stopPick: () => void;
+  /** Show the zone in this colour, without changing it; null: as it is. */
+  previewPick: (hex: string | null) => void;
   setBrushSize: (n: number) => void;
   setOverwrite: (v: boolean) => void;
   setWand: (patch: {
@@ -325,7 +338,7 @@ interface State extends Doc {
   setPlaying: (p: boolean) => void;
   setFrame: (f: number) => void;
   stepFrame: (d: number) => void;
-  set: (patch: Partial<Pick<State, "showMasks" | "panelsHidden" | "showPieces" | "compare" | "pickingFor" | "solo" | "pickerOpen" | "exportOpen" | "helpOpen" | "settingsOpen" | "wandAutoValue" | "pickMode" | "keysOpen">>) => void;
+  set: (patch: Partial<Pick<State, "showMasks" | "panelsHidden" | "showPieces" | "compare" | "solo" | "pickerOpen" | "exportOpen" | "helpOpen" | "settingsOpen" | "wandAutoValue" | "keysOpen">>) => void;
   notify: (text: string, action?: ToastAction) => void;
   /** A notice for something that went wrong: it stays until dismissed. */
   fail: (text: string) => void;
@@ -525,6 +538,7 @@ export const useStore = create<State>((set, get) => {
       labelsTick: get().labelsTick + 1,
       lastCommit: { tag: "", at: 0 },
       pickingFor: null,
+      pickPreview: null,
       pickerOpen: false,
       tool: get().tool === "picker" ? "view" : get().tool,
     });
@@ -546,6 +560,8 @@ export const useStore = create<State>((set, get) => {
       selectedZoneId: d.selectedZoneId,
       solo: null,
       pickingFor: null,
+      pickPreview: null,
+      tool: get().tool === "picker" ? "view" : get().tool,
       labelsVersion: get().labelsVersion + 1,
       labelsTick: get().labelsTick + 1,
       lastCommit: { tag: "", at: 0 },
@@ -951,6 +967,9 @@ export const useStore = create<State>((set, get) => {
     settingsOpen: false,
     pickingFor: null,
     pickMode: "colour",
+    pickSlot: "main",
+    pickFrom: "view",
+    pickPreview: null,
     toast: null,
 
     past: [],
@@ -1044,10 +1063,14 @@ export const useStore = create<State>((set, get) => {
       if (!s.zones.length && !Object.values(s.others).some((l) => l.zones.length)) count("artwork");
     },
 
-    selectZone: (id) => set({ selectedZoneId: id }),
+    selectZone: (id) => {
+      const { tool, pickingFor } = get();
+      if (tool === "picker" && id !== pickingFor) get().stopPick();
+      set({ selectedZoneId: id });
+    },
 
     updateZone: (id, patch, tag) => {
-      commit(tag ?? `zone:${id}:${Object.keys(patch).join(",")}`);
+      commit(tag === null ? "" : tag ?? `zone:${id}:${Object.keys(patch).join(",")}`);
       mapZone(id, (z) => ({ ...z, ...patch }));
     },
 
@@ -1142,6 +1165,7 @@ export const useStore = create<State>((set, get) => {
           graph: graphForMode(z.graph, z.behaviour, behaviour),
           // Opacity and Blend are an effect's: a motion zone has neither.
           ...(isOverlay(behaviour) ? {} : { opacity: undefined, blend: undefined }),
+          ...(behaviour === z.behaviour ? {} : { colors: undefined }),
           // Light effects start out in their own colour rather than a particle colour.
           color: preset?.color ?? (behaviour !== z.behaviour && defaultColour(behaviour) !== defaultColour(z.behaviour) ? defaultColour(behaviour) : z.color),
         };
@@ -1150,6 +1174,7 @@ export const useStore = create<State>((set, get) => {
     },
 
     deleteZone: (id) => {
+      if (get().pickingFor === id) get().stopPick();
       commit();
       const s = get();
       const back = belowOf(s.zones, id);
@@ -1160,7 +1185,6 @@ export const useStore = create<State>((set, get) => {
       set({
         zones,
         solo: s.solo === id ? null : s.solo,
-        pickingFor: s.pickingFor === id ? null : s.pickingFor,
         selectedZoneId: s.selectedZoneId === id ? (zones.at(-1)?.id ?? null) : s.selectedZoneId,
         labelsVersion: s.labelsVersion + 1,
         labelsTick: s.labelsTick + 1,
@@ -1472,8 +1496,24 @@ export const useStore = create<State>((set, get) => {
       set({ settings, frame: Math.min(get().frame, frameCount(settings) - 1) });
     },
 
-    setTool: (tool) =>
-      set({ tool, ...(tool === "picker" ? {} : { pickingFor: null, pickMode: "colour" as const }) }),
+    setTool: (tool) => {
+      const { tool: was, pickingFor } = get();
+      // Panning keeps what was being picked, to go on with it after.
+      if (tool === "hand" && was === "picker") return set({ tool, pickPreview: null });
+      if (tool === "picker" && pickingFor !== null) return set({ tool });
+      set({ tool: tool === "picker" ? "view" : tool, pickingFor: null, pickPreview: null });
+    },
+    startPick: (id, mode, slot = "main") => {
+      const { tool, pickFrom } = get();
+      set({ tool: "picker", pickingFor: id, pickMode: mode, pickSlot: slot, pickPreview: null, pickFrom: tool === "picker" ? pickFrom : tool === "hand" ? "view" : tool });
+    },
+    stopPick: () => get().setTool(get().pickFrom),
+    previewPick: (hex) => {
+      const { zones, pickingFor, pickSlot, pickPreview } = get();
+      if (hex === null) return pickPreview ? set({ pickPreview: null }) : undefined;
+      if (pickPreview?.hex === hex && pickPreview.of === zones) return;
+      set({ pickPreview: { of: zones, hex, zones: zones.map((z) => (z.id === pickingFor ? { ...z, ...withColour(z, pickSlot, hex) } : z)) } });
+    },
     setBrushSize: (n) => set({ brushSize: Math.max(1, Math.min(64, Math.round(n))) }),
     setOverwrite: (overwrite) => set({ overwrite }),
     setWand: (p) =>

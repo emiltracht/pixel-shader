@@ -11,7 +11,7 @@ import {
   type NodeType, type SNode, type SocketDef, type SocketKind, type ZoneGraph,
 } from "../engine/sockets";
 import type { Zone } from "../engine/types";
-import { compiledFor, sceneSockets, useCompileTick } from "../runtime";
+import { compiledZones, pictureOf, sceneSockets, useCompileTick } from "../runtime";
 import { playhead, useStore, ZOOM_STEP } from "../store";
 import { ModeIcon } from "../ui/ModeIcon";
 import { Button, IconButton, PanelTips, Tip, cn } from "../ui/primitives";
@@ -1175,12 +1175,14 @@ function socketFor(t: Target, socket: string): SocketDef | undefined {
 // ---------------------------------------------------------------------------
 
 function useFrameCtx(target: Target, graph: ZoneGraph, zone: Zone | null): Ctx {
-  const image = useStore((s) => s.image);
+  const art = useStore((s) => s.image);
   const frame = useStore((s) => s.frame);
   const settings = useStore((s) => s.settings);
   const labelsVersion = useStore((s) => s.labelsVersion);
   useCompileTick((t) => t.tick);
-  const compiled = zone && image ? compiledFor(useStore.getState() as Parameters<typeof compiledFor>[0], labelsVersion).get(zone.id) ?? null : null;
+  const compiled = zone && art ? compiledZones(useStore.getState(), labelsVersion).get(zone.id) ?? null : null;
+  // What the zone works on: an effect on an empty layer reads the picture below it.
+  const image = zone && art ? pictureOf(useStore.getState(), labelsVersion, zone.id) : art;
   const ph = playhead({ frame, settings });
   // The scene's loop length and frames, as they are now (spans and Hold read them), not as the last render left them.
   sceneSockets(settings);

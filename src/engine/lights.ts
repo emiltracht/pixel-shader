@@ -1,7 +1,9 @@
 import { getBehaviour, param } from "./behaviours";
 import { compileLit, shader, type Lit } from "./light";
 import type { BehaviourId, PixelImage, Zone } from "./types";
-import { A, SPEED_REF, TAU, clamp, cycles, hash, loopScale, memoOf, pictureOf, sameAsStamp, stampOf, type PictureStamp } from "./util";
+import {
+  A, B, G, R, SPEED_REF, TAU, clamp, cycles, disc, hash, loopScale, luma, memoOf, pack, pictureOf, sameAsStamp, slotColour, stampOf, type PictureStamp,
+} from "./util";
 import type { Mode } from "./modes";
 import { effectLag } from "./wave";
 
@@ -39,6 +41,19 @@ export interface Lamps {
   vy: Int8Array;
   /** Per lamp, a stable random number (its own flicker timing). */
   rand: Float32Array;
+  /** Per lamp, the colour of its light when each lights in its own: what it's painted in, at full brightness. */
+  colour: Uint32Array;
+}
+
+/** The light a lamp painted in these pixels gives: their colour, the bright ones counting most, as bright as it gets. */
+function lampColour(img: PixelImage, island: number[]) {
+  let r = 0, g = 0, b = 0;
+  for (const p of island) {
+    const c = img.data[p], k = 1 + luma(c) ** 2;
+    r += R(c) * k; g += G(c) * k; b += B(c) * k;
+  }
+  const top = Math.max(1, r, g, b);
+  return pack(Math.round((255 * r) / top), Math.round((255 * g) / top), Math.round((255 * b) / top)) & 0xffffff;
 }
 
 export function opaquePixels(img: PixelImage) {
@@ -149,7 +164,7 @@ export function compileLamps(img: PixelImage, sources: Int32Array, area: Int32Ar
       vy[i * K + k] = by[p * K + k] - Math.floor(p / w);
     }
   }
-  return { area, lamp, vx, vy, rand: Float32Array.from(islands, (_, i) => hash(seed, i, 71)) };
+  return { area, lamp, vx, vy, rand: Float32Array.from(islands, (_, i) => hash(seed, i, 71)), colour: Uint32Array.from(islands, (island) => lampColour(img, island)) };
 }
 
 /** What these modes work out, with the zone's area. */
@@ -245,7 +260,8 @@ type Time = (p: number) => number;
 function emit(img: PixelImage, z: Zone, lit: Lit, lamps: Lamps, P: Param, tAt: Time, out: Uint32Array) {
   const dark = P("darkness"), bright = P("brighten");
   const range = dark + bright;
-  if (range <= 0) return;
+  const tint = P("tint");
+  if (range <= 0 && (tint === 0 || (tint === 1 && !P("tintAlone")))) return;
   const height = Math.max(1, P("height"));
   const reach = Math.max(1, P("reach"));
   const motion = P("motion");
@@ -253,7 +269,7 @@ function emit(img: PixelImage, z: Zone, lit: Lit, lamps: Lamps, P: Param, tAt: T
   const own = P("together") === 0;
   const cyc = cycles(P("speed"));
   const sh = shader(img, z, lit, out);
-  const { area, lamp, vx, vy, rand } = lamps;
+  const { area, lamp, vx, vy, rand, colour } = lamps;
   /** A lamp's brightness at time t, 0..1. */
   const k = (li: number, t: number) => {
     if (motion === 0) return 1;
@@ -276,7 +292,7 @@ function emit(img: PixelImage, z: Zone, lit: Lit, lamps: Lamps, P: Param, tAt: T
     if (A(out[p]) === 0) continue;
     if (!warm) sh.face(p);
     const t = tAt(p);
-    let light = 0;
+    let light = 0, by = -1;
     let faced = !warm;
     for (let j = i * K; j < i * K + K; j++) {
       const li = lamp[j];
@@ -294,8 +310,9 @@ function emit(img: PixelImage, z: Zone, lit: Lit, lamps: Lamps, P: Param, tAt: T
         f0 = Math.max(0, sh.dot(vx[j] / len, vy[j] / len, height / len));
         if (warm) (f0s[j] = f0), (ready[j] = 1);
       }
-      light = Math.max(light, f0 * f * kk);
+      if (f0 * f * kk > light) light = f0 * f * kk, by = li;
     }
+    if (tint === 2 && by >= 0) sh.colour(colour[by]);
     const level = -dark + range * light;
     sh.apply(p, level, bright > 0 ? (range * light - dark) / bright : light * light);
   }
@@ -337,17 +354,18 @@ function emitGeo(lamps: Lamps, key: string, n: number) {
 export function flashAt(P: Param, seed: number, t: number) {
   const count = P("count");
   const double = P("double") === 1;
+  const long = Math.max(0.05, P("flash"));
   const cyc = cycles(P("speed"));
   const seconds = (loopScale() * SPEED_REF) / cyc;
   const tc = t * cyc;
   const now = Math.floor(tc);
   let e = 0;
-  // This cycle's strikes, and the last one's still fading.
-  for (let c = now - 1; c <= now; c++) {
+  // This cycle's strikes, and earlier ones still fading.
+  for (let c = now - Math.max(1, Math.ceil((0.82 * long) / seconds)); c <= now; c++) {
     const k = ((c % cyc) + cyc) % cyc;
     for (let i = 0; i < count; i++) {
       const start = c + (i + 0.5 + 0.8 * (hash(seed, i, 13 + 7 * k) - 0.5)) / count;
-      const d = (tc - start) * seconds;
+      const d = ((tc - start) * seconds) / long;
       if (d < 0) continue;
       let v: number;
       if (double) v = d < 0.1 ? 1 : d < 0.2 ? 0.3 : d < 0.32 ? 1 : d < 0.82 ? 0.6 * (1 - (d - 0.32) / 0.5) : 0;
@@ -419,7 +437,7 @@ function shadows(img: PixelImage, z: Zone, c: LightsCompiled, P: Param, tAt: Tim
   // How far a shadow reaches per pixel of height: long when the light is low.
   const L = 1 / Math.tan((clamp(P("height"), 5, 85) * Math.PI) / 180);
   // The ground seen from the side: depth is foreshortened.
-  const SQUASH = 0.25;
+  const squash = P("ground");
   let longest = 1;
   for (let i = 0; i < cast.px.length; i++) {
     const p = cast.px[i];
@@ -428,7 +446,7 @@ function shadows(img: PixelImage, z: Zone, c: LightsCompiled, P: Param, tAt: Tim
     const a = swingAngle(P, cyc * tAt(p));
     // Away from the light along the ground: sideways, and toward the
     // viewer (down the picture) when the light stands behind.
-    const sx = -Math.cos(a) * L, sy = Math.sin(a) * L * SQUASH;
+    const sx = -Math.cos(a) * L, sy = Math.sin(a) * L * squash;
     const top = base - y + 1;
     longest = Math.max(longest, top);
     // The ground under this pixel's height, from just below it to its own
@@ -510,7 +528,10 @@ function causticNet(P: Param) {
   const cos = Math.cos(a), sin = Math.sin(a);
   const f = TAU / P("scale");
   const amount = P("amount");
-  return (x: number, y: number, t: number) => {
+  // Seen at a slant, the net is squashed flat.
+  const flat = 1 - Math.min(0.95, P("flatten"));
+  return (x: number, across: number, t: number) => {
+    const y = across / flat;
     const u = x * cos - y * sin, v = x * sin + y * cos;
     const T = TAU * t;
     // Three waves 120° apart, each warped by another; the net is where they cancel out.
@@ -793,7 +814,9 @@ function motes(
 ) {
   const { w, h } = img;
   const amount = P("motes"), cyc = cycles(P("speed"));
-  const speck = brightest(img, c);
+  const own = slotColour(z, "motes");
+  const speck = own === null ? brightest(img, c) : own & 0xffffff;
+  const size = Math.round(P("moteSize"));
   const done = new Set<number>();
   const pixel = (x: number, y: number) => {
     const X = Math.round(x), Y = Math.round(y);
@@ -820,7 +843,13 @@ function motes(
       // Catches the light only where the beam is bright, and not at the very ends of its glide.
       if (m.lit * Math.min(1, 2 * m.env) < 0.5) continue;
       done.add(m.p);
-      if (A(out[m.p]) > 0) out[m.p] = ((out[m.p] & 0xff000000) | speck) >>> 0;
+      const x = m.p % w, y = (m.p - x) / w;
+      for (const [ddx, ddy] of disc(size > 1 ? 1 + Math.floor(hash(z.seed, k, 26) * size) : 1)) {
+        const X = x + ddx, Y = y + ddy;
+        if (X < 0 || Y < 0 || X >= w || Y >= h) continue;
+        const q = Y * w + X;
+        if (c.inZone[q] && A(out[q]) > 0) out[q] = ((out[q] & 0xff000000) | speck) >>> 0;
+      }
     }
   });
 }
