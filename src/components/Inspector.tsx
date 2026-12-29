@@ -1,12 +1,11 @@
 import { fpsText } from "../artFrames";
 import { Fragment, useEffect, useMemo, useState, type CSSProperties, type ReactNode } from "react";
-import { BLEND_MODES } from "../engine/blend";
 import { kindColor } from "../ui/kind";
 import { KeyButton, useZoneNow } from "./Keyframes";
 import { keyable } from "../engine/keys";
 import { plugged, socketsOf } from "../engine/sockets";
 import { BOX, disconnect, openNodes, plugName } from "./nodesUI";
-import { CARRIERS, CLIP_BASES, canRide, clipBase, getBehaviour, isClipped, isWholeLayer, markedPaint, param, paramVisible, type BehaviourDef, type ParamDef } from "../engine/behaviours";
+import { CARRIERS, CLIP_BASES, canRide, clipBase, getBehaviour, isClipped, isWholeLayer, markedPaint, param, paramVisible, type ParamDef } from "../engine/behaviours";
 import { frameCount, type BehaviourId, type Zone } from "../engine/types";
 import { stateOf } from "../engine/modes";
 import { realPace } from "../engine/parallax";
@@ -47,29 +46,9 @@ function angleText(v: number) {
   return `${a}° ${"→↗↑↖←↙↓↘"[Math.round(a / 45) % 8]}`;
 }
 
-/** One line for a folded group: its values, in order. */
-function groupSummary(ps: ParamDef[], zone: Zone, def: BehaviourDef, loopSeconds: number) {
-  // Folded, a group lists only what was changed in it; untouched, its head stays quiet.
-  return ps
-    .filter((p) => param(zone.params, def, p.id) !== p.default)
-    .map((p) => {
-      const v = param(zone.params, def, p.id);
-      if (p.kind === "clip") return undefined;
-      // Wave off says so once, instead of a 0% and its hidden settings.
-      if (p.id === "wave" && v === 0) return "wave off";
-      if (p.kind === "select") return p.options?.find((o) => o.value === v)?.label;
-      if (p.kind === "angle") return `${Math.round(v)}°`;
-      // Pixels and times read on their own; a bare percentage needs its name.
-      const text = formatValue(p, v, loopSeconds);
-      return p.format === "px" || p.format === "cycles" ? text : `${p.label.toLowerCase()} ${text}`;
-    })
-    .filter(Boolean)
-    .join(", ");
-}
-
-/** Which groups are folded, remembered across zones and visits. Only Fine-tune starts folded. */
-const GROUPS_KEY = "pixel-shader:settings-groups";
-function useOpenGroups() {
+/** Which groups are open, any number of them, remembered across zones and visits. The first two start open. */
+const GROUPS_KEY = "pixel-shader:open-groups";
+function useOpenGroups(shown: GroupId[]) {
   const [open, setOpen] = useState<Partial<Record<GroupId, boolean>>>(() => {
     try {
       return JSON.parse(localStorage.getItem(GROUPS_KEY) || "{}");
@@ -77,7 +56,7 @@ function useOpenGroups() {
       return {};
     }
   });
-  const isOpen = (g: GroupId) => open[g] ?? g !== "more";
+  const isOpen = (g: GroupId) => open[g] ?? shown.indexOf(g) < 2;
   const toggle = (g: GroupId) => {
     const next = { ...open, [g]: !isOpen(g) };
     setOpen(next);
@@ -105,61 +84,56 @@ function Group({ title, summary, open, onToggle, children }: { title: string; su
 }
 
 const GROUP_ICONS = { motion: MotionIcon, look: EyeIcon, pieces: PiecesIcon, more: SettingsIcon };
-/** Sliders side by side where there's room for two. */
-const PAIRS = "grid grid-cols-[repeat(auto-fill,minmax(8.4em,1fr))] gap-x-5 gap-y-2 text-mini";
 
-/** A group of a zone's settings: a quiet head to find it by, that folds it. Folded, it lists what was changed in it. */
-function ZoneGroup({ id, mode, title, summary, open, onToggle, children }: { id: GroupId; mode: BehaviourId; title: string; summary: string; open: boolean; onToggle: () => void; children: ReactNode }) {
+/** A group of a zone's settings: its icon and name, that open and close it. A dot says something in it was changed. */
+function ZoneGroup({ id, mode, title, changed, open, onToggle, children }: { id: GroupId; mode: BehaviourId; title: string; changed: boolean; open: boolean; onToggle: () => void; children: ReactNode }) {
   const Icon = id === "what" ? null : GROUP_ICONS[id];
   return (
     <section className="border-t border-edge first:border-t-0">
-      <button type="button" onClick={onToggle} aria-expanded={open} className="group flex h-10 w-full items-center gap-2 pr-(--side) pl-5 text-left text-mini text-muted hover:text-fg">
+      <button type="button" onClick={onToggle} aria-expanded={open} className={cn("group flex h-[38px] w-full items-center gap-2 pr-(--side) pl-5 text-left text-mini hover:text-fg pointer-coarse:h-11", open ? "text-fg" : "text-muted")}>
         <span className="flex w-4 shrink-0">{Icon ? <Icon size={12} /> : <ModeIcon key={mode} id={mode} size={14} />}</span>
-        <span className="shrink-0">{title}</span>
-        <span className="min-w-0 flex-1 truncate text-right text-fg tabular-nums">{!open && summary}</span>
-        <span className={cn("inline-flex transition", open ? "opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100" : "-rotate-90")}>
+        {title}
+        {changed && <span role="img" aria-label="changed" title="Something here was changed" className="size-1 bg-accent" />}
+        <span className={cn("ml-auto inline-flex text-muted opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100", !open && "-rotate-90")}>
           <ChevronIcon size={12} />
         </span>
       </button>
-      {open && <div className="flex flex-col gap-2 pr-(--side) pb-4 pl-5">{children}</div>}
+      {open && <div className="flex flex-col pr-(--side) pb-3 pl-5">{children}</div>}
     </section>
   );
 }
 
 /**
- * A group's settings in the order to lay them out: the sliders, then the
- * choices, then the ones that only show because of how those are set. So what
- * comes and goes does it below, never under the pointer.
+ * A group's settings in the order to list them: the choices, then the
+ * sliders, each followed by the ones that only show because of it. What a
+ * slider brings up comes after all of them, so nothing ever moves under the
+ * pointer that's setting it.
  */
-function steps(ps: ParamDef[]) {
+function inOrder(ps: ParamDef[]) {
   const needs = (c: ParamDef["showIf"]): string[] => (c ? [c].flat().flatMap((o) => [o.param, ...needs(o.or)]) : []);
-  const depth = new Map<string, number>();
-  const deep = (p: ParamDef): number => {
-    const known = depth.get(p.id);
-    if (known !== undefined) return known;
-    depth.set(p.id, 0);
+  const slides = (p: ParamDef) => !p.kind || p.kind === "slider";
+  const known = new Map<ParamDef, { depth: number; late: boolean }>();
+  const at = (p: ParamDef): { depth: number; late: boolean } => {
+    const k = known.get(p);
+    if (k) return k;
+    known.set(p, { depth: 0, late: false });
     const on = ps.filter((q) => q !== p && needs(p.showIf).includes(q.id));
-    const d = on.length ? 1 + Math.max(...on.map(deep)) : 0;
-    depth.set(p.id, d);
-    return d;
+    const r = { depth: on.length ? 1 + Math.max(...on.map((q) => at(q).depth)) : 0, late: on.some((q) => slides(q) || at(q).late) };
+    known.set(p, r);
+    return r;
   };
-  const out: { sliders: ParamDef[]; choices: ParamDef[] }[] = [];
-  for (const p of ps) {
-    const step = (out[deep(p)] ??= { sliders: [], choices: [] });
-    (!p.kind || p.kind === "slider" ? step.sliders : step.choices).push(p);
-  }
-  return out.filter(Boolean);
+  const rank = (p: ParamDef) => [+at(p).late, +slides(p), at(p).depth];
+  return [...ps].sort((a, b) => {
+    const x = rank(a), y = rank(b);
+    return x[0] - y[0] || x[1] - y[1] || x[2] - y[2];
+  });
 }
 
 /** Settings that say where a mode's colours come from. */
 const COLOUR_PARAMS = new Set(["colours", "tint", "glintColours", "light"]);
 
-/** An effect's opacity and blend mode, when they were changed. */
-function mixSummary(zone: Zone) {
-  if (!isOverlay(zone.behaviour)) return "";
-  const { opacity, blend } = zone;
-  return [opacity !== undefined && opacity < 255 && `${Math.round(opacity / 2.55)}%`, blend && blend !== "normal" && BLEND_MODES.find((b) => b.id === blend)?.label.toLowerCase()].filter(Boolean).join(", ");
-}
+/** An effect's opacity or blend mode was changed. */
+const mixed = ({ opacity, blend }: Zone) => (opacity ?? 255) < 255 || (blend ?? "normal") !== "normal";
 
 function MenuItem({ children, onClick, disabled, tone, className }: { children: ReactNode; onClick: () => void; disabled?: boolean; tone?: "danger"; className?: string }) {
   return (
@@ -194,7 +168,6 @@ function ZoneInspector({ zone }: { zone: Zone }) {
   const [pickOpen, setPickOpen] = useState(false);
   // The ⋯ menu, and the picker it can switch to.
   const [menu, setMenu] = useState<null | "menu" | "onTop" | "stack">(null);
-  const groups = useOpenGroups();
   const loopSeconds = v.loopSeconds;
   const zoneCount = v.zones.length;
 
@@ -223,6 +196,7 @@ function ZoneInspector({ zone }: { zone: Zone }) {
   // An effect always has a look: how strong it is, and how it mixes.
   const mixes = isOverlay(zone.behaviour);
   const shown = GROUP_ORDER.filter((g) => byGroup.has(g) || (g === "look" && mixes));
+  const groups = useOpenGroups(shown);
   const isSolo = s.solo === zone.id;
   const zoneIndex = v.zoneIndex;
   const stackOptions = stackTargets(v.zones, zone);
@@ -378,23 +352,17 @@ function ZoneInspector({ zone }: { zone: Zone }) {
           const ps = byGroup.get(g) ?? [];
           // The colours sit under the setting that says where they come from.
           const colourAt = g === "look" ? ps.find((p) => COLOUR_PARAMS.has(p.id) || (p.id === "glow" && zone.behaviour === "dissolve")) : undefined;
-          const control = (p: ParamDef) => <ParamControl key={p.id} p={p} zone={zone} now={now} loopSeconds={loopSeconds} narrow={width + bar < 300} />;
           return (
-            <ZoneGroup key={g} id={g} mode={def.id} title={groupTitle(g, def)} summary={[groupSummary(ps, zone, def, loopSeconds), g === "look" && mixSummary(zone)].filter(Boolean).join(", ")} open={groups.isOpen(g)} onToggle={() => groups.toggle(g)}>
-              {steps(ps).map(({ sliders, choices }, i) => (
-                <Fragment key={i}>
-                  {sliders.length > 0 && <div className={PAIRS}>{sliders.map(control)}</div>}
-                  {choices.map((p) => (
-                    <Fragment key={p.id}>
-                      {control(p)}
-                      {p.id === "split" && param(zone.params, def, "split") === 1 && <ManualSplit zone={zone} labelsVersion={v.labelsVersion} />}
-                      {p.id === "source" && zone.behaviour === "stars" && <StarsPanel zone={zone} labelsVersion={v.labelsVersion} />}
-                      {p.id === "source" && (zone.behaviour === "rain" || zone.behaviour === "snow") && <PrecipPanel zone={zone} labelsVersion={v.labelsVersion} />}
-                      {p.id === markedPaint(zone.behaviour)?.param && param(zone.params, def, p.id) === markedPaint(zone.behaviour)!.value && <PaintedTree zone={zone} />}
-                      {p.id === shapeSetting(zone)?.param && wantsShapes(zone) && <ShapePicker zone={zone} />}
-                      {p === colourAt && <ColourRows zone={zone} />}
-                    </Fragment>
-                  ))}
+            <ZoneGroup key={g} id={g} mode={def.id} title={groupTitle(g, def)} changed={ps.some((p) => p.kind !== "clip" && param(zone.params, def, p.id) !== p.default) || (g === "look" && mixes && mixed(zone))} open={groups.isOpen(g)} onToggle={() => groups.toggle(g)}>
+              {inOrder(ps).map((p) => (
+                <Fragment key={p.id}>
+                  <ParamControl p={p} zone={zone} now={now} loopSeconds={loopSeconds} />
+                  {p.id === "split" && param(zone.params, def, "split") === 1 && <Extra><ManualSplit zone={zone} labelsVersion={v.labelsVersion} /></Extra>}
+                  {p.id === "source" && zone.behaviour === "stars" && <Extra><StarsPanel zone={zone} labelsVersion={v.labelsVersion} /></Extra>}
+                  {p.id === "source" && (zone.behaviour === "rain" || zone.behaviour === "snow") && <Extra><PrecipPanel zone={zone} labelsVersion={v.labelsVersion} /></Extra>}
+                  {p.id === markedPaint(zone.behaviour)?.param && param(zone.params, def, p.id) === markedPaint(zone.behaviour)!.value && <Extra><PaintedTree zone={zone} /></Extra>}
+                  {p.id === shapeSetting(zone)?.param && wantsShapes(zone) && <Extra><ShapePicker zone={zone} /></Extra>}
+                  {p === colourAt && <ColourRows zone={zone} />}
                 </Fragment>
               ))}
               {g === "look" && !colourAt && <ColourRows zone={zone} />}
@@ -407,14 +375,20 @@ function ZoneInspector({ zone }: { zone: Zone }) {
   );
 }
 
+/** What goes with a setting, under it: a note, a tool. */
+function Extra({ children }: { children: ReactNode }) {
+  return <div className="pt-0.5 pb-2 empty:hidden">{children}</div>;
+}
+
 /** One of the picture's settings, under it: its name and value. */
 function PictureValue({ p, zone, now, loopSeconds }: { p: ParamDef; zone: Zone; now: Zone; loopSeconds: number }) {
   const setParam = useStore((s) => s.setParam);
   return (
     <div className="group/slider flex h-8 min-w-0 items-center text-mini">
-      <HintLabel label={p.label} hint={p.hint} oneLine />
-      <span className="min-w-1.5 flex-1" />
-      {keyable(p) && <KeyButton p={p} zone={zone} />}
+      <span className="relative mr-1.5 flex min-w-0 flex-1 items-center">
+        <HintLabel label={p.label} hint={p.hint} oneLine />
+        {keyable(p) && <KeyButton p={p} zone={zone} margin />}
+      </span>
       <ValueText label={p.label} value={param(now.params, getBehaviour(zone.behaviour), p.id)} min={p.min} max={p.max} step={p.step} defaultValue={p.default} snap={p.kind === "angle" ? snapAngle : undefined}
         format={(x) => (p.kind === "angle" ? angleText(x) : formatValue(p, x, loopSeconds))} onChange={(x) => setParam(zone.id, p.id, x)} />
     </div>
@@ -496,18 +470,18 @@ function PaintedTree({ zone }: { zone: Zone }) {
 function PlugRow({ zone, socket, label }: { zone: Zone; socket: string; label: string }) {
   const name = plugName(zone, socket);
   return (
-    <div className="col-span-full flex h-7 items-center gap-2 text-mini">
-      <span className="w-[76px] shrink-0 truncate text-soft">{label}</span>
+    <div className="grid min-h-8 grid-cols-[7em_minmax(0,1fr)_auto] items-center gap-x-1 text-mini">
+      <span className="truncate text-soft">{label}</span>
       <button
         type="button"
         onClick={() => openNodes(zone.id, socket)}
         title="Played by a node: open it"
-        className="flex h-6 min-w-0 flex-1 items-center gap-1.5 border border-accent/40 bg-accent/8 px-2 text-left text-mini text-accent hover:border-accent/70"
+        className="flex h-6 min-w-0 items-center gap-1.5 bg-accent/10 px-2 text-left text-mini text-accent hover:bg-accent/20"
       >
         <NodesIcon size={11} />
         <span className="truncate">{name}</span>
       </button>
-      <IconButton label={`Unplug ${label}: back to the slider`} onClick={() => disconnect({ kind: "zone", id: zone.id }, BOX, socket)}>
+      <IconButton label={`Unplug ${label}: back to the slider`} onClick={() => disconnect({ kind: "zone", id: zone.id }, BOX, socket)} className="-mr-2 size-7!">
         <CloseIcon size={10} />
       </IconButton>
     </div>
@@ -544,22 +518,22 @@ function playedBy(zone: Zone, id: string) {
 }
 
 /** One setting. */
-function ParamControl({ p, zone, now, loopSeconds, narrow }: { p: ParamDef; zone: Zone; now: Zone; loopSeconds: number; narrow: boolean }) {
+function ParamControl({ p, zone, now, loopSeconds }: { p: ParamDef; zone: Zone; now: Zone; loopSeconds: number }) {
   const setParam = useStore((s) => s.setParam);
   const def = getBehaviour(zone.behaviour);
   const v = param(now.params, def, p.id);
   // A node plays it: its name instead of the slider.
   const node = playedBy(zone, p.id);
   if (node) return <PlugRow zone={zone} socket={node} label={p.label} />;
-  const key = keyable(p) ? <KeyButton p={p} zone={zone} /> : undefined;
+  const key = keyable(p) ? <KeyButton p={p} zone={zone} margin /> : undefined;
   const parallax = zone.behaviour === "clouds" && p.id === "pace" ? compiledZones(useStore.getState(), useStore.getState().labelsVersion).get(zone.id)?.parallax : null;
   const set = (x: number) => setParam(zone.id, p.id, x);
-  // Beside a long name, or in the narrower panel, there's only room for the time itself.
-  const read = (x: number) => (p.format === "cycles" && (narrow || p.label.length > 7) ? formatValue(p, x, loopSeconds).replace("every ", "") : formatValue(p, x, loopSeconds));
+  // There's room for the time itself.
+  const read = (x: number) => formatValue(p, x, loopSeconds).replace("every ", "");
   if (p.kind === "clip") return <ClipControl p={p} zone={zone} />;
   if (p.kind === "angle") {
     return (
-      <IconChoice label={p.label} hint={p.hint} value={Math.round(wrap(v)) % 360} onChange={set} adornment={key}
+      <IconChoice label={p.label} hint={p.hint} value={Math.round(wrap(v)) % 360} defaultValue={p.default} onChange={set} adornment={key}
         options={[180, 90, 0, 270].map((a) => ({ value: a, label: angleText(a), icon: arrowIcon(a) }))}
         readout={<ValueText label={p.label} value={v} min={p.min} max={p.max} step={p.step} defaultValue={p.default} snap={snapAngle} format={angleText} onChange={set} />} />
     );
@@ -624,7 +598,7 @@ function ClipControl({ p, zone }: { p: ParamDef; zone: Zone }) {
   const on = !!clipBase(zones, i);
   if (!below) {
     return (
-      <div className="flex min-h-[26px] items-center justify-between gap-2 text-mini">
+      <div className="flex min-h-8 items-center justify-between gap-2 text-mini">
         <HintLabel label="Clip to" hint="Drag this zone onto a Snow, Rain, Falling leaves, Particles or Stars zone in the Zones list to light only what it draws." oneLine />
         <span className="truncate text-muted">Nothing below</span>
       </div>

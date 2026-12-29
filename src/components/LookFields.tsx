@@ -42,7 +42,7 @@ export function ColourField({ zone, slot }: { zone: Zone; slot: ColourSlot }) {
   const set = (to: string, drag = false) => s.updateZone(zone.id, withColour(zone, slot.id, to), drag ? `color:${zone.id}:${slot.id}` : null);
   const extra = slot.id !== "main";
   return (
-    <div className="grid min-h-7 grid-cols-[var(--label,76px)_minmax(0,1fr)] items-center gap-x-2.5">
+    <div className="grid min-h-8 grid-cols-[7em_minmax(0,1fr)] items-center gap-x-1 text-mini">
       <HintLabel label={slot.label} />
       <div className="flex min-w-0">
         <div className="flex min-w-0 flex-1">
@@ -225,7 +225,7 @@ export function BlendSelect({ name, value, onChange }: { name: string; value: Bl
 export function MixRows({ zone }: { zone: Zone }) {
   const s = useStore.getState();
   return (
-    <div className="grid grid-cols-[repeat(auto-fill,minmax(8.4em,1fr))] items-end gap-x-5 gap-y-2 text-mini">
+    <>
       <Slider
         small
         label="Opacity"
@@ -237,9 +237,10 @@ export function MixRows({ zone }: { zone: Zone }) {
         format={(v) => `${v}%`}
         onChange={(v) => s.updateZone(zone.id, { opacity: v >= 100 ? undefined : Math.round(v * 2.55) }, `zone:${zone.id}:props:opacity`)}
       />
-      <Tip label="How it mixes with what's below" side="top" className="w-full min-w-0">
+      <div className="grid min-h-8 grid-cols-[7em_minmax(0,1fr)] items-center gap-x-1 text-mini">
+        <HintLabel label="Blend" hint="How it mixes with what's below." oneLine />
         <BlendSelect name={zone.name} value={zone.blend} onChange={(blend) => s.updateZone(zone.id, { blend: blend === "normal" ? undefined : blend })} />
-      </Tip>
-    </div>
+      </div>
+    </>
   );
 }

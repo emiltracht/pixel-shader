@@ -571,9 +571,27 @@ function quantize(v: number, min: number, max: number, step: number) {
 }
 
 /**
+ * A row of the settings panel, the same for every kind: name, control, value,
+ * each starting where the one above does. In ems, so it fits both text sizes;
+ * `--label` sets another width for the names.
+ */
+const ROW = "grid min-h-8 items-center gap-x-1 text-mini select-none pointer-coarse:min-h-11";
+
+/** The name of a setting, with its keyframe ◆ beside it; double-click puts back the default. */
+function RowName({ label, hint, adornment, onReset }: { label: string; hint?: string; adornment?: ReactNode; onReset?: () => void }) {
+  return (
+    <span className="relative flex min-w-0 items-center" onDoubleClick={onReset}>
+      <HintLabel label={label} hint={hint} oneLine />
+      {adornment}
+    </span>
+  );
+}
+
+/**
  * Slider: name and value over a thin line, with a square to drag, keyboard
  * steps and double-click to reset. A small tick marks the default value.
- * `small` is for the settings panel, where they sit two across.
+ * `small` is the settings panel's: one row, with a solid bar that's only
+ * coloured once it's not at the default.
  */
 export function Slider({
   label,
@@ -635,7 +653,7 @@ export function Slider({
       aria-valuenow={value}
       aria-valuetext={format(value)}
       // Dragged with a finger without the page scrolling or zooming under it.
-      className={cn("relative flex min-w-0 cursor-ew-resize touch-none items-center outline-none focus-visible:outline-1 focus-visible:outline-offset-0", small ? "h-5 pointer-coarse:h-9" : "h-7 pointer-coarse:h-10")}
+      className={cn("relative flex min-w-0 cursor-ew-resize touch-none items-center outline-none focus-visible:outline-1 focus-visible:outline-offset-0", small ? "h-7 pointer-coarse:h-11" : "h-7 pointer-coarse:h-10")}
       onPointerDown={(e) => {
         e.currentTarget.setPointerCapture(e.pointerId);
         setDragging(true);
@@ -656,35 +674,51 @@ export function Slider({
         e.stopPropagation();
       }}
     >
-      {/* A hairline track, the filled part in the zone's colour, and a square thumb. */}
-      <div className="absolute inset-x-0 h-px bg-edge-strong" />
-      <div className="absolute left-0 h-px" style={{ width: `${frac(value) * 100}%`, background: color }} />
-      {/* (At the very start the line's own end says it.) */}
-      {defaultValue !== undefined && !(small && defaultValue === min) && (
-        <div
-          className="absolute h-[7px] w-px bg-faint"
-          style={{ left: `${frac(defaultValue) * 100}%` }}
-          title="Default (double-click to reset)"
-        />
-      )}
-      <div
-        className={cn(
-          "absolute -translate-x-1/2 transition-transform",
-          small ? "size-[9px]" : "size-[11px]",
-          dragging ? "scale-125" : "group-hover/slider:scale-110",
+      {small ? (
+        <div className="h-2 w-full bg-raised">
+          {/* (A sliver at the very start, to show there's something to drag.) */}
+          <div className={cn("h-full min-w-0.5", defaultValue !== undefined && value !== defaultValue ? "" : "bg-soft")} style={{ width: `${frac(value) * 100}%`, ...(defaultValue !== undefined && value !== defaultValue && { background: color }) }} />
+        </div>
+      ) : <>
+        {/* A hairline track, the filled part in the zone's colour, and a square thumb. */}
+        <div className="absolute inset-x-0 h-px bg-edge-strong" />
+        <div className="absolute left-0 h-px" style={{ width: `${frac(value) * 100}%`, background: color }} />
+        {defaultValue !== undefined && (
+          <div
+            className="absolute h-[7px] w-px bg-faint"
+            style={{ left: `${frac(defaultValue) * 100}%` }}
+            title="Default (double-click to reset)"
+          />
         )}
-        style={{ left: `${frac(value) * 100}%`, background: color }}
-      />
+        <div
+          className={cn(
+            "absolute size-[11px] -translate-x-1/2 transition-transform",
+            dragging ? "scale-125" : "group-hover/slider:scale-110",
+          )}
+          style={{ left: `${frac(value) * 100}%`, background: color }}
+        />
+      </>}
     </div>
   );
   const readout = <ValueText label={label} value={value} min={min} max={max} step={step} defaultValue={defaultValue} format={format} onChange={onChange} />;
 
+  const described = hint && <span id={hintId} className="sr-only">{hint}</span>;
+
+  if (small) {
+    return (
+      <div className={cn("group/slider grid-cols-[var(--label,7em)_minmax(0,1fr)_minmax(3.7em,auto)]", ROW)}>
+        <RowName label={label} hint={hint} adornment={adornment} onReset={() => defaultValue !== undefined && onChange(defaultValue)} />
+        {bar}
+        <span className="flex justify-end">{described}{readout}</span>
+      </div>
+    );
+  }
   return (
     <div className="group/slider min-w-0 select-none">
-      <div className={cn("flex h-4 items-center", !small && "mb-1 gap-1.5")}>
-        {small ? <HintLabel label={label} hint={hint} oneLine /> : <span className="text-mini text-soft">{label}</span>}
-        {hint && !small && <Hint text={hint} />}
-        {hint && <span id={hintId} className="sr-only">{hint}</span>}
+      <div className="mb-1 flex h-4 items-center gap-1.5">
+        <span className="text-mini text-soft">{label}</span>
+        {hint && <Hint text={hint} />}
+        {described}
         <span className="min-w-1 flex-1" />
         {adornment}
         {readout}
@@ -694,7 +728,7 @@ export function Slider({
   );
 }
 
-/** A choice with an icon for each option: its name, the chosen one spelled out, and the icons. */
+/** A choice with an icon for each option: its name, the icons, and the chosen one spelled out where a slider has its value. */
 export function IconChoice<T extends number>({ label, hint, value, options, onChange, defaultValue, adornment, readout }: {
   label: string;
   hint?: string;
@@ -708,19 +742,17 @@ export function IconChoice<T extends number>({ label, hint, value, options, onCh
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const at = options.findIndex((o) => o.value === value);
+  const changed = defaultValue !== undefined && value !== defaultValue;
   return (
-    <div className="group/slider flex min-h-[26px] items-center gap-2 select-none pointer-coarse:min-h-10">
-      <HintLabel label={label} hint={hint} oneLine />
-      <span className={cn("flex flex-1 items-center justify-end gap-1.5", readout ? "shrink-0 basis-auto" : "min-w-0")}>
-        {adornment}
-        {readout ?? <span className={cn("truncate text-mini", defaultValue !== undefined && value !== defaultValue ? "text-fg" : "text-muted")}>{options[at]?.label}</span>}
-      </span>
+    <div className={cn("group/slider grid-cols-[var(--label,7em)_auto_minmax(0,1fr)]", ROW)}>
+      <RowName label={label} hint={hint} adornment={adornment} onReset={() => defaultValue !== undefined && onChange(defaultValue)} />
       {/* A radio group the standard way: one tab stop on the chosen option, arrow keys move and choose. */}
       <div
         ref={ref}
         role="radiogroup"
         aria-label={label}
-        className="-mr-1.5 flex shrink-0"
+        // The first icon starts where the sliders do.
+        className="-ml-[7px] flex"
         onKeyDown={(e) => {
           const d = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key];
           if (!d) return;
@@ -739,13 +771,21 @@ export function IconChoice<T extends number>({ label, hint, value, options, onCh
               aria-checked={i === at}
               tabIndex={i === Math.max(0, at) ? 0 : -1}
               onClick={() => onChange(o.value)}
-              className={cn("inline-flex size-[26px] items-center justify-center transition-colors pointer-coarse:size-9", i === at ? "text-accent" : "text-edge-strong hover:text-fg")}
+              className={cn(
+                "inline-flex h-[26px] items-center justify-center transition-colors pointer-coarse:h-11",
+                // More options sit closer, so the name beside them still fits.
+                options.length > 4 ? "w-[21px] pointer-coarse:w-7" : options.length > 3 ? "w-6 pointer-coarse:w-8" : "w-[26px] pointer-coarse:w-9",
+                i !== at ? "text-edge-strong hover:text-fg" : changed ? "text-accent" : "text-fg",
+              )}
             >
               {o.icon ? <PixelIcon grid={o.icon} size={12} /> : o.label}
             </button>
           </Tip>
         ))}
       </div>
+      <span className="flex min-w-0 justify-end">
+        {readout ?? <span className={cn("truncate text-mini", changed ? "text-fg" : "text-muted")}>{options[at]?.label}</span>}
+      </span>
     </div>
   );
 }
