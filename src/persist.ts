@@ -181,7 +181,7 @@ export const ADDED_PARAMS: {
   // Lamps did nothing without darkening or brightening, picked smoke over nothing shaded into black, and a low Twinkle was none.
   ...["relight", "emit", "wander"].map((behaviour) => ({ since: 9, behaviour, param: "tintAlone", old: 0, when: (P: (id: string) => number) => P("tint") === 1 })),
   { since: 9, behaviour: "smoke", param: "clearSky", old: 0, when: (P) => P("colours") === 3 },
-  { since: 9, behaviour: "stars", param: "faintTwinkle", old: 0, when: (P, keyed) => P("source") === 1 && (P("twinkle") < 0.29 || keyed("twinkle")) },
+  { since: 9, behaviour: "stars", param: "faintTwinkle", old: 0, when: (P, keyed) => P("twinkle") < 0.29 || keyed("twinkle") },
 ];
 
 /** How to bring a saved file's zones up to date. */
