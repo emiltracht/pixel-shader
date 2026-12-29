@@ -22,7 +22,7 @@ import { frameCount, type Zone } from "../src/engine/types";
 import { flattenGroup } from "../src/layers";
 import { renderFrame } from "../src/engine/render";
 import { compiledFor, exportFrames, renderAllFrames } from "../src/runtime";
-import { docToResult } from "../src/bridge/convert";
+import { docToPixels, docToResult } from "../src/bridge/convert";
 import { fitLoop, frameStarts, readArt } from "../src/artFrames";
 import { useStore } from "../src/store";
 import { rle, sanitize } from "../src/persist";
@@ -399,6 +399,67 @@ report("a drawing on frame 1 only stays a drawing, whatever its name");
   check(back.layers[0].image!.data.every((v, i) => v === far[i]), "art past pixel 32767 stays where it is");
 }
 report("art far out on a very wide canvas is kept");
+
+// ---- effects that read what's below their layer
+// Each layer is exported on its own, but particles fade into the picture under it and an effect's blend mode works on it.
+{
+  // Sky with moving leaves; a mostly see-through layer over it, on its own or in a group animated as one.
+  const over = (merged: boolean) => {
+    const { doc: d } = spriteToDoc({ t: "sprite", name: "under", w: W, h: H, layers: [
+      L("b1", "Sky", null, 0), L("b2", "Air", merged ? "b3" : null, 1), ...(merged ? [L("b3", "Group", null, undefined)] : []),
+    ] }, [rgba(W, H, (x, y) => ((x + y) % 5 ? 0xffe6aa78 : 0xffb48c5a)), rgba(W, H, (x, y) => (x < 3 && y > 8 ? 0xff2040c0 : 0))]);
+    d.settings = { loopSeconds: 1, fps: 8 };
+    const at = (name: string) => { const id = d.layers.find((l) => l.name === name)!.id; return id === d.activeLayer ? d : d.others[id]; };
+    at("Sky").labels.fill(1);
+    at("Sky").zones = [leaves(1, 3)];
+    if (merged) {
+      const g = d.layers.find((l) => l.name === "Group")!;
+      g.merged = true;
+      d.others[g.id] = { image: { w: W, h: H, data: at("Air").image!.data.slice() }, labels: new Uint8Array(W * H), fx: {}, pieces: new Uint8Array(W * H), zones: [], selectedZoneId: null, version: 0 };
+    }
+    return { d, air: at("Air") };
+  };
+  const particles = { id: 1, name: "Particles", behaviour: "particles" as const, visible: true, seed: 5, params: { ...defaultParams("particles"), style: 1, source: 2, colours: 1, count: 18, travel: 6 }, color: "#fff3a8" };
+  const stars = { ...particles, name: "Stars", behaviour: "stars" as const, params: { ...defaultParams("stars"), source: 1 }, blend: "multiply" as const };
+  for (const [what, zone, merged] of [["particles", particles, false], ["particles in a group animated as one", particles, true], ["an effect's blend mode", stars, false]] as const) {
+    const { d, air } = over(merged);
+    air.fx = { 1: new Uint8Array(W * H).fill(1) };
+    air.zones = [zone];
+    const want = renderAllFrames(d, 1), out = docToAse(d, 1);
+    // The layer's own frames: its effects over its art.
+    const flat = (art: Uint32Array[], fx?: Uint32Array[] | null) => art.map((px, f) => px.map((c, i) => fx?.[f][i] || c));
+    const layerOf = (name: string) => out.layers.find((l) => l.name === name)?.frames;
+    const own = flat(layerOf(`${merged ? "Group" : "Air"} [ANIM]`)!, layerOf("Air FX [ANIM]"));
+    const alone = exportFrames(air, 1, d.settings, false).art;
+    let differ = 0;
+    want.forEach((px, f) => {
+      const got = new Uint32Array(W * H);
+      // What's in a hidden group doesn't show (a group comes right before its contents).
+      let hidden = Infinity;
+      for (const l of out.layers) {
+        if (l.level > hidden) continue;
+        hidden = l.visible ? Infinity : l.level;
+        if (l.visible && !l.group) l.frames[f % l.frames.length].forEach((c, i) => { if (c >>> 24) got[i] = composite(got[i], c, l.blend); });
+      }
+      if (px.some((v, i) => v !== got[i])) differ++;
+    });
+    check(differ === 0, `${what} over another layer: the export is the preview (${differ} of ${want.length} frames differ)`);
+    check(own.some((px, f) => px.some((v, i) => v !== alone[f][i])), `${what}: what's below shows in it`);
+    // What goes straight into Aseprite is the same.
+    const { header, frames } = docToPixels(d, 1, new Map());
+    const sent = header.layers.find((l) => l.uid === (merged ? "b3" : "b2"))!;
+    const placed = (list: typeof sent.frames) => list.map((o) => {
+      const c = "same" in o ? list[o.same] : o, full = new Uint32Array(W * H);
+      if ("same" in c) return full;
+      const crop = new Uint32Array(frames[c.rle]);
+      for (let y = 0; y < c.h; y++) full.set(crop.subarray(y * c.w, (y + 1) * c.w), (c.y + y) * W + c.x);
+      return full;
+    });
+    const same = flat(placed(sent.frames), sent.fx && placed(sent.fx)).every((px, f) => px.every((v, i) => v === own[f][i]));
+    check(same, `${what}: the extension is sent the same pixels`);
+  }
+  report("effects that read the layers below export as previewed");
+}
 
 // ---- in Aseprite
 const bin = findAseprite();
