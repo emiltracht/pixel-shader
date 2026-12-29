@@ -49,8 +49,10 @@ protocol.registerSchemesAsPrivileged([{ scheme: "app", privileges: { standard: t
 const editors = new Map();
 /** Every link the extension handed over, by session id, most recent last. */
 const links = new Map();
+/** The relay on this computer, once it listens. */
+let relay = null;
 
-function openEditor(link, show = true) {
+export function openEditor(link, show = true) {
   const win = new BrowserWindow({
     width: 1440,
     height: 900,
@@ -104,9 +106,10 @@ function showEditor() {
 const windowOf = (sid) => [...editors].find(([, s]) => s === sid)?.[0];
 
 /**
- * The extension handed over its session (relay.mjs checked it). Each session
- * has a window of its own; the app's hashchange handler takes the link, and
- * the same link again keeps its connection.
+ * The extension handed over its session (relay.mjs checked it). Its sprite opens in a tab of the
+ * window that's open, which leaves the session it had (its tab stays); a window only opens when
+ * there's none. The app's hashchange handler takes the link, and the same link again keeps its
+ * connection.
  */
 async function onOpen(link, show) {
   const sid = link.slice(0, 32);
@@ -115,17 +118,22 @@ async function onOpen(link, show) {
   links.set(sid, link);
   let win = windowOf(sid);
   if (!win) {
-    // Its window was closed: only Show app in Aseprite opens it again.
+    // Its window was closed, or went on to another session: only Show app in Aseprite brings it back.
     if (seen && !show) return;
-    win = windowOf(null);
+    win = windowOf(null) ?? editors.keys().next().value;
     if (!win) return void openEditor(link, show);
+    // A quiet handoff doesn't take the window from a session Aseprite still has open.
+    if (!show && relay?.hasAseprite(editors.get(win))) return;
     editors.set(win, sid);
   }
   if (show) bringForward(win);
   const contents = win.webContents;
-  if (contents.isLoading()) await new Promise((res) => contents.once("did-finish-load", res).once("destroyed", res));
+  const crashed = contents.isCrashed();
+  if (crashed) contents.reload();
+  if (crashed || contents.isLoading()) await new Promise((res) => contents.once("did-finish-load", res).once("destroyed", res));
   if (contents.isDestroyed()) return; // closed while it loaded
-  await contents.executeJavaScript(`location.hash = ${JSON.stringify(`aseprite=${link}`)}`);
+  // Asked for in Aseprite (show): its tab comes to the front too.
+  await contents.executeJavaScript(`location.hash = ${JSON.stringify(`aseprite=${link}${show ? "&show=1" : ""}`)}`);
 }
 
 /** Windows that may close now (their editor said so), and the question each is being asked. */
@@ -502,7 +510,7 @@ else {
   app.on("web-contents-created", (_e, contents) => {
     const fromEditor = () => editors.has(BrowserWindow.fromWebContents(contents));
     // The app's own pages (guide, legal pages) may open in a window; websites go to the browser.
-    // A second editor only opens for an Aseprite session: a link to it shows the one that's open.
+    // There's one editor window: a link to it shows the one that's open.
     contents.setWindowOpenHandler(({ url }) => {
       if (editorRoot(url)) showEditor();
       else if (ours(url)) return { action: "allow" };
@@ -673,7 +681,6 @@ else {
     session.defaultSession.setPermissionCheckHandler((_c, permission, origin) => PERMITTED.has(permission) && ours(origin));
     openEditor(null);
     const token = randomBytes(32);
-    let relay = null;
     // macOS keeps the app running with no window: bring back the latest session Aseprite still has open.
     app.on("activate", () => {
       if (editors.size) return;
