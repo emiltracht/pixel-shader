@@ -78,6 +78,8 @@ export interface SpriteHeader {
   layers: SpriteLayer[];
   /** What the last export saved (BridgeProject as JSON), or null to start fresh. */
   project?: string | null;
+  /** Counts the sprites sent on this link (0.9.9 on): a result names the one it was made from. */
+  n?: number;
   /** Version of the extension that sent it (absent before 0.2.0, "dev" from the repository). */
   extension?: string;
   /** The extension writes `fx` frames as layers of their own (0.2.0 on); older ones would drop them. */

@@ -1252,7 +1252,12 @@ return function(M)
         dlg:close()
       end
       -- Closed with changes that aren't in the sprite yet.
-      if quiet or not dirty or not U.spriteOpen(sprite) then return end
+      if quiet or not U.spriteOpen(sprite) then return end
+      if #waiting > 0 then -- a change made while a frame was drawn
+        while job do advance(math.huge) end
+        flush()
+      end
+      if not dirty then return end
       if not api.moving(S) and not SP.savedProject(sprite) then return end
       -- Undo brought back one from a newer version: writing replaces it, so that's asked instead.
       local over = isNewer()

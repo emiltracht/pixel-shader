@@ -470,31 +470,37 @@ local animation, described
 M.sprite.savedProject = function() return animation end
 M.sprite.needsIds = function() return false end
 M.sprite.describe = function(_, _, project) described = project return { t = "sprite", layers = {} }, {} end
---- The app exports: whether it was written, as `project`.
-local function exports(s, project)
+--- The app exports from the `n`th sprite it was sent (older apps don't say): whether it was written, as `project`.
+local function exports(s, project, n)
   writes = function() animation = project return 1, 36 end
-  s.on(K.BINARY, { t = "result", id = "7" })
+  s.on(K.BINARY, { t = "result", id = "7", n = n })
   return last().t == "applied" and last().ok
 end
 animation = "old"
 s, d = linked(false, false, 1)
 s.on(K.BINARY, { t = "hello", needSprite = true })
-check(described == "old" and exports(s, "one") and exports(s, "two"), "the animation it was sent, then its own: written over")
+check(described == "old" and exports(s, "one", 1) and exports(s, "two", 1), "the animation it was sent, then its own: written over")
 animation = "one"
-check(exports(s, "three"), "undo to an export of its own: written over")
+check(exports(s, "three", 1), "undo to an export of its own: written over")
 animation = "old"
-check(exports(s, "four"), "undo to what it was sent: written over")
+check(exports(s, "four", 1), "undo to what it was sent: written over")
 animation = "newer"
-check(not exports(s, "five") and animation == "newer" and log[#log]:find("Send art again", 1, true) ~= nil, "undo to one it never had: left, and it says what to do")
+check(not exports(s, "five", 1) and animation == "newer" and log[#log]:find("Send art again", 1, true) ~= nil, "undo to one it never had: left, and it says what to do")
 animation = nil
-check(exports(s, "six"), "no animation: written")
+check(exports(s, "six", 1), "no animation: written")
 animation = "newer"
 s.on(K.BINARY, { t = "hello", needSprite = true })
-check(described == "newer" and exports(s, "seven"), "sent again: written over")
+check(described == "newer" and not exports(s, "seven", 1), "sent again, but this export is from before: left")
 animation = "old"
 s.on(K.BINARY, { t = "hello", needSprite = true })
+check(exports(s, "eight", 3), "sent once more: written over")
 animation = "newer"
-check(not exports(s, "eight"), "redo to one sent before the last: left, the app may have refused it")
+check(not exports(s, "nine", 3), "redo to one the app never exported from: left, it may have refused it")
+s.on(K.BINARY, { t = "hello", needSprite = true })
+check(exports(s, "ten", 4), "sent again and exported from: written over")
+animation = "from elsewhere"
+s.on(K.BINARY, { t = "hello", needSprite = true })
+check(exports(s, "eleven"), "an older app: what it was last sent is written over")
 Link.stop()
 -- Starting over replaces the one there was, also when the art is sent twice first.
 animation = "newer"

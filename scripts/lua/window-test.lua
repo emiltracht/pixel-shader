@@ -719,8 +719,26 @@ part("an animation from a newer version", function()
     d.close()
     W.answer = nil
     settle()
-    check("closing asks: " .. pick, #W.alerts == n and (source.properties("pixel-shader").project == newer) == (pick == "Discard my changes"), table.concat(texts, " | "))
+    local now
+    for _, l in ipairs(spr.layers) do now = l.properties("pixel-shader").project or now end
+    check("closing asks: " .. pick, #W.alerts == n and type(now) == "string" and (now == newer) == (pick == "Discard my changes"),
+      table.concat(texts, " | "))
   end
+  spr:close()
+end)
+
+part("closing right after a change", function()
+  local spr = app.open(EXPORTED)
+  app.sprite = spr
+  -- A change made while a frame is drawn waits for it: it's asked about too.
+  local d = open()
+  for _, t in ipairs(W.timers) do if t.isRunning and t.interval < 0.02 then t.tick() end end
+  d.click("loop", 2)
+  local question = false
+  W.answer = function(p) question = true p.widgets[#p.widgets].onclick() end
+  d.close()
+  W.answer = nil
+  check("a change made just before closing is asked about", question)
   spr:close()
 end)
 
