@@ -1,7 +1,7 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { EFFECTS, getBehaviour } from "../engine/behaviours";
 import type { BehaviourId } from "../engine/types";
-import { Tip, cn } from "../ui/primitives";
+import { Tip, cn, stepInColumns } from "../ui/primitives";
 import { ModeIcon } from "../ui/ModeIcon";
 import type { ModeKind } from "../theme";
 import { PRESETS, type Preset } from "../presets";
@@ -14,6 +14,10 @@ const tabOf = (id: BehaviourId): ViewTab => (EFFECTS.has(id) ? "fx" : "move");
 /** The groups as one tab shows them: only its kind of mode, empty groups left out. */
 const groupsFor = (tab: ViewTab) =>
   GROUPS.map((g) => ({ label: g.label, ids: g.ids.filter((id) => tabOf(id) === tab) })).filter((g) => g.ids.length);
+
+/** One line of the list. */
+type Item = { key: string; mode: BehaviourId; title: string; sub: string; preset?: Preset };
+const itemOf = (id: BehaviourId): Item => ({ key: id, mode: id, title: getBehaviour(id).label, sub: getBehaviour(id).blurb });
 
 let lastTab: ViewTab = "move";
 
@@ -31,6 +35,7 @@ export function BehaviourPicker({
   const choose = (t: ViewTab) => {
     lastTab = t;
     setTab(t);
+    setAt(null);
   };
   const list = useRef<HTMLDivElement>(null);
   const [more, setMore] = useState(false);
@@ -41,6 +46,13 @@ export function BehaviourPicker({
   useLayoutEffect(atEnd, [tab]);
   // Type to find a mode by name or what it does, across every kind.
   const [query, setQuery] = useState("");
+  // The line the arrow keys are on; null until one is pressed.
+  const [at, setAt] = useState<number | null>(null);
+  const listId = useId();
+  const search = (text: string) => {
+    setQuery(text);
+    setAt(null);
+  };
   const q = query.trim().toLowerCase();
   const found = q
     ? GROUPS.flatMap((g) => g.ids).filter((id, k, all) => all.indexOf(id) === k).filter((id) => {
@@ -48,6 +60,49 @@ export function BehaviourPicker({
         return allowed(id) && (b.label.toLowerCase().includes(q) || b.blurb.toLowerCase().includes(q));
       })
     : null;
+  const groups: { label: string; items: Item[] }[] = (
+    found
+      ? [{ label: "", items: found.map(itemOf) }]
+      : tab === "presets"
+        ? PRESETS.map((g) => ({
+            label: g.label,
+            items: g.items.filter((p) => allowed(p.behaviour)).map((p) => ({
+              key: p.id, mode: p.behaviour, title: p.label, sub: `${p.blurb} (${getBehaviour(p.behaviour).label})`, preset: p,
+            })),
+          }))
+        : groupsFor(tab).map((g) => ({ label: g.label, items: g.ids.filter(allowed).map(itemOf) }))
+  ).filter((g) => g.items.length);
+  const items = groups.flatMap((g) => g.items);
+  // What Enter picks. A search starts on its first match.
+  const lit: Item | undefined = items[at ?? (found ? 0 : -1)];
+  useLayoutEffect(() => {
+    if (at !== null) list.current?.querySelector("[data-lit]")?.scrollIntoView({ block: "nearest" });
+  }, [at]);
+  const onArrow = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (!items.length || e.shiftKey || e.altKey || e.ctrlKey || e.metaKey) return;
+    const from = at ?? (found ? 0 : items.findIndex((it) => !it.preset && it.mode === current));
+    if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+      // Left and right still edit the text: they change column only from its end, and left only where there's a line to go back to.
+      const { selectionStart, selectionEnd, value } = e.currentTarget;
+      if (selectionStart !== value.length || selectionEnd !== value.length || (e.key === "ArrowLeft" && from <= 0)) return;
+    } else if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+    e.preventDefault();
+    setAt(from < 0 ? (e.key === "ArrowUp" ? items.length - 1 : 0) : stepInColumns(groups.map((g) => g.items.length), from, e.key));
+  };
+  const row = (it: Item) => (
+    <Row
+      key={it.key}
+      id={`${listId}-${it.key}`}
+      kind={!!found}
+      preset={!!it.preset}
+      mode={it.mode}
+      title={it.title}
+      sub={it.sub}
+      active={!it.preset && current === it.mode}
+      lit={it === lit}
+      onClick={() => onPick(it.mode, it.preset)}
+    />
+  );
   const tabs: { value: ViewTab; label: string; title: string }[] = [
     ...(hand ? [] : [{ value: "move" as const, label: "Motion", title: "Moves the art's own pixels: leaves, grass, water, breathing, sway…" }]),
     { value: "fx", label: "Effects", title: "Draws over the art without moving it: light, rain, snow, sparkle, glow…" },
@@ -60,21 +115,24 @@ export function BehaviourPicker({
       <input
         type="search"
         value={query}
-        onChange={(e) => setQuery(e.target.value)}
+        onChange={(e) => search(e.target.value)}
         onKeyDown={(e) => {
-          if (e.key === "Enter" && found?.length) {
+          onArrow(e);
+          if (e.key === "Enter" && lit) {
             // Picking closes the list, and the same key press would then click the button that opened it.
             e.preventDefault();
-            onPick(found[0]);
+            onPick(lit.mode, lit.preset);
           }
           // Esc clears the search first, then closes the list.
           if (e.key === "Escape" && query) {
             e.stopPropagation();
-            setQuery("");
+            search("");
           }
         }}
         placeholder="Find a mode"
         aria-label="Find a mode"
+        aria-controls={listId}
+        aria-activedescendant={lit && `${listId}-${lit.key}`}
         className={cn(
           "h-8 w-full shrink-0 border-b border-edge bg-transparent px-2.5 text-mini text-fg outline-none placeholder:text-faint",
           title && "border-t",
@@ -114,6 +172,7 @@ export function BehaviourPicker({
       )}
       <div
         ref={list}
+        id={listId}
         onScroll={atEnd}
         role={found ? undefined : "tabpanel"}
         className={cn(
@@ -126,35 +185,11 @@ export function BehaviourPicker({
           more && "[mask-image:linear-gradient(to_bottom,black_calc(100%-40px),transparent)]",
         )}
       >
-        {found ? (
-          found.length ? (
-            <div className="grid grid-cols-2 gap-0.5">
-              {found.map((id, k) => {
-                const b = getBehaviour(id);
-                // The first match is what Enter picks, so it's lit like the add menu's.
-                return <Row key={id} kind mode={id} title={b.label} sub={b.blurb} active={current === id} next={k === 0} onClick={() => onPick(id)} />;
-              })}
-            </div>
-          ) : (
-            <p className="px-1 py-1 text-mini text-muted">No mode matches</p>
-          )
-        ) : tab === "presets"
-          ? PRESETS.filter((g) => g.items.some((p) => allowed(p.behaviour))).map((g) => (
-              <Group key={g.label} label={g.label}>
-                {g.items.filter((p) => allowed(p.behaviour)).map((p) => (
-                  <Row key={p.id} preset mode={p.behaviour} title={p.label}
-                    sub={`${p.blurb} (${getBehaviour(p.behaviour).label})`} onClick={() => onPick(p.behaviour, p)} />
-                ))}
-              </Group>
-            ))
-          : groupsFor(tab).map((g) => ({ ...g, ids: g.ids.filter(allowed) })).filter((g) => g.ids.length).map((g) => (
-              <Group key={g.label} label={g.label}>
-                {g.ids.map((id) => {
-                  const b = getBehaviour(id);
-                  return <Row key={id} mode={id} title={b.label} sub={b.blurb} active={current === id} onClick={() => onPick(id)} />;
-                })}
-              </Group>
-            ))}
+        {!found
+          ? groups.map((g) => <Group key={g.label} label={g.label}>{g.items.map(row)}</Group>)
+          : items.length
+            ? <div className="grid grid-cols-2 gap-0.5">{items.map(row)}</div>
+            : <p className="px-1 py-1 text-mini text-muted">No mode matches</p>}
       </div>
     </div>
   );
@@ -183,21 +218,24 @@ const HOVER_TINT: Record<ModeKind, string> = {
  * grey and takes its kind's colour when the row is lit, so the list stays as
  * quiet as the node names while each mode still has its picture.
  */
-function Row({ mode, title, sub, active, kind, preset, next, onClick }: { mode: BehaviourId; title: string; sub: string; active?: boolean; kind?: boolean; preset?: boolean; next?: boolean; onClick: () => void }) {
+function Row({ id, mode, title, sub, active, kind, preset, lit, onClick }: { id: string; mode: BehaviourId; title: string; sub: string; active?: boolean; kind?: boolean; preset?: boolean; /** What Enter picks. */ lit?: boolean; onClick: () => void }) {
   const k: ModeKind = preset ? "preset" : EFFECTS.has(mode) ? "fx" : "move";
   return (
     <button
+      id={id}
       type="button"
+      data-lit={lit || undefined}
       onClick={onClick}
       aria-pressed={!!active}
       // What it does, on hover: the row shows the name only.
       title={sub}
       className={cn(
-        "group flex min-w-0 items-center gap-2 px-1.5 py-1 text-left text-mini outline-none hover:bg-raised focus-visible:bg-raised",
-        active ? "bg-accent/10 text-accent" : next ? "bg-raised text-fg" : "text-fg",
+        // Scrolled to by the arrow keys, it stops clear of the group's name above and the fade below.
+        "group flex min-w-0 scroll-mt-6 scroll-mb-10 items-center gap-2 px-1.5 py-1 text-left text-mini outline-none hover:bg-raised focus-visible:bg-raised",
+        active ? cn("text-accent", lit ? "bg-accent/20" : "bg-accent/10") : lit ? "bg-raised text-fg" : "text-fg",
       )}
     >
-      <span className={cn("flex shrink-0", active || next ? TINT[k] : cn("text-faint", HOVER_TINT[k]))}>
+      <span className={cn("flex shrink-0", active || lit ? TINT[k] : cn("text-faint", HOVER_TINT[k]))}>
         <ModeIcon id={mode} size={16} />
       </span>
       <span className="min-w-0 flex-1 truncate">{title}</span>

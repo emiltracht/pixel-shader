@@ -790,6 +790,26 @@ export function IconChoice<T extends number>({ label, hint, value, options, onCh
   );
 }
 
+/**
+ * Where an arrow key goes in a list of groups laid out in two columns, `sizes`
+ * being how many lines each group has. Left and right go line by line; up and
+ * down keep the column, running on from one group into the next and round the ends.
+ */
+export function stepInColumns(sizes: number[], at: number, key: string): number {
+  const all = sizes.reduce((a, b) => a + b, 0);
+  if (key === "ArrowLeft") return Math.max(0, at - 1);
+  if (key === "ArrowRight") return Math.min(all - 1, at + 1);
+  let start = 0;
+  const rows = sizes.flatMap((size) => {
+    const first = start;
+    start += size;
+    return Array.from({ length: Math.ceil(size / 2) }, (_, i) => ({ first: first + i * 2, last: Math.min(first + i * 2 + 1, first + size - 1) }));
+  });
+  const r = rows.findIndex((row) => at <= row.last);
+  const next = rows[(r + (key === "ArrowDown" ? 1 : rows.length - 1)) % rows.length];
+  return Math.min(next.first + at - rows[r].first, next.last);
+}
+
 /** Popover anchored below its trigger; closes on outside click / Escape. */
 export function Popover({
   open,
