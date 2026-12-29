@@ -275,6 +275,8 @@ interface State extends Doc {
   /** `tag`: changes in a row with the same one are one undo step (by default, those to the same fields); null: a step of its own. */
   updateZone: (id: number, patch: Partial<Zone>, tag?: string | null) => void;
   setParam: (id: number, key: string, value: number) => void;
+  /** Several settings at once, as one undo step: a keyed one changes at the playhead. `tag` as in updateZone. */
+  setParams: (id: number, values: Record<string, number>, tag?: string) => void;
   resetParams: (id: number) => void;
   /** Keyframes (see engine/keys.ts): a key at loop time `t`, new or changed. */
   setKey: (id: number, key: string, t: number, value: number, tag?: string) => void;
@@ -1080,6 +1082,22 @@ export const useStore = create<State>((set, get) => {
       if (z && isKeyed(z, key)) return get().setKey(id, key, playhead(get()), value, `param:${id}:${key}`);
       commit(`param:${id}:${key}`);
       mapZone(id, (z) => ({ ...z, params: { ...z.params, [key]: value } }));
+    },
+
+    setParams: (id, values, tag) => {
+      const z = get().zones.find((o) => o.id === id);
+      if (!z) return;
+      commit(tag ?? `params:${id}:${Object.keys(values).join(",")}`);
+      const t = playhead(get());
+      const params = { ...z.params }, keys = { ...z.keys };
+      let moved = false;
+      for (const [key, value] of Object.entries(values)) {
+        if (isKeyed(z, key)) {
+          keys[key] = setKey(trackOf(z, key), t, value);
+          moved = true;
+        } else params[key] = value;
+      }
+      mapZone(id, (o) => ({ ...o, params, ...(moved ? { keys } : {}) }));
     },
 
     resetParams: (id) => {

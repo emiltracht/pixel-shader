@@ -1019,10 +1019,10 @@ function Props({ what, at, onClose, name, blend, opacity, mixes, set }: {
                   <span className="w-12 shrink-0">Mode</span>
                   <BlendSelect name={name} value={blend} onChange={(b) => set({ blend: b })} />
                 </label>
-                <div>
+                <div className="[--label:56px]">
                   <div>
                     <Slider
-                      inline
+                      small
                       label="Opacity"
                       value={Math.round((opacity / 255) * 100)}
                       min={0}
