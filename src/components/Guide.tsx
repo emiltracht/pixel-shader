@@ -278,7 +278,8 @@ export function Guide() {
             <P>
               Layers from an Aseprite file, or ones you add yourself (<Kbd>{mod}</Kbd>
               <Kbd>⇧</Kbd>
-              <Kbd>V</Kbd> pastes as a new layer), each carry their own zones. Blend modes come along from Aseprite.
+              <Kbd>V</Kbd> pastes as a new layer), each carry their own zones. Painted on
+              the wrong one? Drag the zone onto another layer in the timeline. Blend modes come along from Aseprite.
             </P>
             <P>
               A group can be animated as one layer: the layers inside keep their own zones, and the group's zones

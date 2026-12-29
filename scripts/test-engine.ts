@@ -24,7 +24,7 @@ import { A, SPEED_REF, cycles, luma, pack as P, rng } from "../src/engine/util";
 import { waveField } from "../src/engine/wave";
 import { cloneFx, packFx } from "../src/fx";
 import { detectUpscale, encodedSize, upscale } from "../src/io";
-import { layerMotion, matchArt } from "../src/layers";
+import { isGroup, layerMotion, matchArt } from "../src/layers";
 import { ADDED_PARAMS, DEFAULT_CHANGES, DEFAULTS_REV, packedFx, rle, sanitize, sanitizeSettings, storedSettings, unpackedFx, unrle, upgradeOf } from "../src/persist";
 import { ALL_PRESETS } from "../src/presets";
 import { compiledFor, flatten, latestDrawn, layerStack, previewFrame, renderAllFrames, renderComposite } from "../src/runtime";
@@ -1727,6 +1727,101 @@ block("layers", 25, [], () => {
   ok.tabs = fresh && st().layers.length === 2;
   const failing = Object.keys(ok).filter((k) => !ok[k]);
   check("layers: stack, uncovers the layer below, per-layer zones and undo, hide, playback, reorder, delete, tabs", failing.length === 0, failing.join(", "));
+  // A zone moved to another layer: its pixels, marks and what rides on it go along, nothing there loses any, one undo step.
+  {
+    usePrefs.setState({ stacking: true });
+    st().replaceDoc(makeTinyDoc());
+    const bad: string[] = [], size = st().labels.length, here = st().activeLayer, fox = 5, flies = 7;
+    const px = (d: { labels: Uint8Array; fx: Record<number, Uint8Array> }, id: number) => [...d.labels.keys()].filter((p) => d.labels[p] === id || d.fx[id]?.[p]).join();
+    const state = (d: { labels: Uint8Array; fx: Record<number, Uint8Array>; pieces: Uint8Array; zones: Zone[] }) =>
+      JSON.stringify([d.labels.join(), Object.entries(d.fx).map(([k, m]) => [k, m.join()]), d.pieces.join(), d.zones]);
+    st().addZone("hanging", undefined, fox);
+    const tail = st().selectedZoneId!, foxAt = [...st().labels.keys()].filter((p) => st().labels[p] === fox);
+    stroke(foxAt.slice(0, 3), tail);
+    st().markPieces(foxAt.slice(4, 6), fox, 9, false);
+    st().addLayer({ w: 8, h: 6, data: st().image!.data.slice() }, "above");
+    const there = st().activeLayer;
+    // Ids 1 and 2 are taken there, and one of its zones covers part of the fox.
+    st().addZone("bob"), st().addZone("water");
+    stroke([foxAt[0], foxAt[7]], 2);
+    st().selectLayer(here);
+    const before = state(st()), beforeThere = state(st().others[there]), foxPx = foxAt.join(), tailPx = foxAt.slice(0, 3).join();
+    st().moveZoneToLayer(fox, there, 1);
+    const names = () => st().zones.map((z) => z.name).join(), byName = (n: string) => st().zones.find((z) => z.name === n)!;
+    const f = byName("Sleeping fox"), t = st().zones.find((z) => z.behaviour === "hanging")!;
+    if (st().activeLayer !== there || st().selectedZoneId !== f?.id || st().zones.indexOf(f) !== 1 || st().zones.indexOf(t) !== 2 || t.on !== f.id) bad.push(`order ${names()}`);
+    if (px(st(), t.id) !== tailPx || [...new Set([...px(st(), f.id).split(","), ...tailPx.split(",")])].map(Number).sort((a, b) => a - b).join() !== foxPx) bad.push("its pixels");
+    if (px(st(), 2) !== [foxAt[0], foxAt[7]].join()) bad.push("took from a zone there");
+    if (st().pieces[foxAt[4]] !== 9 || st().others[here].pieces[foxAt[4]] !== 0) bad.push("piece marks");
+    if (st().others[here].zones.some((z) => z.id === fox || z.id === tail) || foxAt.some((p) => st().others[here].labels[p])) bad.push("left behind");
+    const after = state(st()), afterHere = state(st().others[here]);
+    st().undo();
+    if (st().activeLayer !== here || state(st()) !== before || state(st().others[there]) !== beforeThere) bad.push("undo");
+    st().redo();
+    if (st().activeLayer !== there || state(st()) !== after || state(st().others[here]) !== afterHere) bad.push("redo");
+    // Another zone picked there before undoing: redo still selects the one that moved.
+    const root = st().selectedZoneId;
+    st().selectZone(1);
+    st().undo();
+    st().redo();
+    if (st().selectedZoneId !== root) bad.push("redo selects another zone");
+    // Its rider covered a pixel another zone has there: taken off again, the pixel is the base's.
+    const base = byName("Sleeping fox").id;
+    st().moveZoneToLayer(st().zones.find((z) => z.behaviour === "hanging")!.id, here);
+    if (px(st().others[there], base) !== foxPx) bad.push("a hole under a rider that left");
+    st().undo();
+    st().undo();
+    // An effect, to a layer that has its id: a new one. A rider alone gives its pixels back to what it was on.
+    st().moveZoneToLayer(1, there);
+    st().selectLayer(here);
+    if (st().others[there].zones.map((z) => z.id).join() !== "1,2,3" || st().others[there].zones[2].name !== "Clouds") bad.push("a taken id");
+    st().moveZoneToLayer(tail, there);
+    if (st().zones.at(-1)?.on !== undefined || px(st(), st().selectedZoneId!) !== tailPx || !foxAt.every((p) => st().others[here].labels[p] === fox)) bad.push("a rider on its own");
+    st().selectLayer(here);
+    const glow = px(st(), flies);
+    st().moveZoneToLayer(flies, there);
+    if (px(st(), st().selectedZoneId!) !== glow || st().others[here].fx[flies]) bad.push("an effect");
+    // The layer it came from is deleted: the step still undoes the part here.
+    const steps = st().past.length;
+    st().deleteLayer(here);
+    st().undo();
+    if (st().activeLayer !== there || st().zones.some((z) => z.behaviour === "particles") || st().past.length >= steps) bad.push("undo with the first layer gone");
+    // Into and out of a group animated as one, then a plain group again: undo and redo never leave work on it.
+    st().replaceDoc(makeTinyDoc());
+    const low = st().activeLayer;
+    st().addLayer({ w: 8, h: 6, data: st().image!.data.slice() }, "in a group");
+    const group = st().groupLayers([st().activeLayer])!;
+    const plain = () => { const l = st().layers.find((o) => o.id === st().activeLayer)!; return isGroup(l) && !l.merged; };
+    st().updateLayer(group, { merged: true });
+    st().selectLayer(low);
+    st().moveZoneToLayer(fox, group);
+    const inGroup = st().activeLayer === group;
+    st().updateLayer(group, { merged: false });
+    st().undo();
+    const undone = st().activeLayer === low && st().zones.some((z) => z.id === fox) && !st().others[group].zones.length;
+    st().redo();
+    if (!inGroup || !undone || plain() || st().others[group].zones.length !== 1) bad.push("redo into a plain group");
+    st().updateLayer(group, { merged: true });
+    st().selectLayer(group);
+    st().moveZoneToLayer(st().zones[0].id, low);
+    st().updateLayer(group, { merged: false });
+    st().undo();
+    if (plain() || st().others[group].zones.length !== 1) bad.push("undo into a plain group");
+    // A layer animated by hand takes effects only.
+    st().replaceDoc(makeTinyDoc());
+    const first = st().activeLayer;
+    st().addLayer({ w: 8, h: 6, data: new Uint32Array(size) }, "by hand");
+    const hand = st().activeLayer;
+    st().selectLayer(first);
+    useStore.setState({ art: { cels: { [hand]: [] } } as never, toast: null });
+    st().moveZoneToLayer(fox, hand);
+    if (st().activeLayer !== first || !st().toast || st().others[hand].zones.length) bad.push("motion on a layer animated by hand");
+    st().moveZoneToLayer(flies, hand);
+    if (st().activeLayer !== hand || st().zones.length !== 1) bad.push("an effect on a layer animated by hand");
+    useStore.setState({ art: undefined, toast: null });
+    usePrefs.setState({ stacking: false });
+    check("layers: a zone moves to another layer with its pixels and what's on it; undo, redo", bad.length === 0, bad.join(" | "));
+  }
   // Blend modes: the formulas, and a layer's mode applied when stacking.
   const back = P(200, 100, 50), top = P(128, 255, 0), got = (m: string) => composite(back, top, m as never);
   const formulas = got("normal") === top && got("multiply") === P(100, 100, 0) && got("screen") === P(228, 255, 50) && got("darken") === P(128, 100, 0) && got("lighten") === P(200, 255, 50) &&
