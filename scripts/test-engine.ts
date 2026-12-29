@@ -854,6 +854,16 @@ block("falling", 44, ["falling"], () => {
   const r = meanX(air({ direction: 315, gusts: 0 })), l = meanX(air({ direction: 225, gusts: 0 }));
   check("falling: tree colours, area, from above, upward and direction", treeColours && clipped && inAir(plain).length > 0 && air({ source: 1 }).some((p) => p < 3 * w) && air({ direction: 90 }).some((p) => p < 3 * w) && r > l + 2,
     JSON.stringify({ treeColours, clipped, r, l }));
+  // Slow ones, falling straight down a tall area: each repeats every cycle, so
+  // a leaf in sight for the whole way would fill its column with copies.
+  const tall = image(80, 160, () => sky), all = ones(80 * 160);
+  const columns = [3, 6].map((fall) => {
+    const leaf = { source: 1, colours: 1, direction: 270, fall, count: 30, leafSize: 1, flutter: 0, gusts: 0, variation: 0 };
+    const [first, last] = frames(tall, all, zone(leaf), [0.2, 1.2]), dots = changed(first, tall.data), n = new Map<number, number>();
+    for (const p of dots) n.set(p % 80, (n.get(p % 80) ?? 0) + 1);
+    return { dots: dots.length, most: Math.max(...n.values()), seamless: same(first, last) };
+  });
+  check("falling: slow leaves don't line up", columns.every((c) => c.seamless && c.dots >= 20 && c.dots <= 70 && c.most <= 6), JSON.stringify(columns));
 });
 
 block("smoke", 46, ["smoke"], () => {
