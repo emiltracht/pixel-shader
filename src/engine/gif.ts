@@ -100,6 +100,7 @@ export function encodeGif(frames: Uint32Array[], opts: GifOptions): Uint8Array {
     return a;
   });
 
+  const dict = new Int16Array(1 << 20);
   for (let fi = 0; fi < n; fi++) {
     const cur = indexed[fi];
     let rx = 0, ry = 0, rw = w, rh = h;
@@ -144,7 +145,7 @@ export function encodeGif(frames: Uint32Array[], opts: GifOptions): Uint8Array {
     out.u16(rw * S);
     out.u16(rh * S);
     out.byte(0);
-    lzw(out, S === 1 ? pixels : scaleIndices(pixels, rw, rh, S), Math.max(2, bits));
+    lzw(out, S === 1 ? pixels : scaleIndices(pixels, rw, rh, S), Math.max(2, bits), dict);
   }
   out.byte(0x3b);
   return out.result();
@@ -161,14 +162,22 @@ function scaleIndices(src: Uint8Array, w: number, h: number, s: number) {
   return out;
 }
 
-/** GIF-flavoured LZW with variable code size, written in 255-byte sub-blocks. */
-function lzw(out: ByteWriter, pixels: Uint8Array, minCode: number) {
+/**
+ * GIF-flavoured LZW with variable code size, written in 255-byte sub-blocks.
+ * `dict` holds the code of each (prefix code << 8 | next pixel), 0 for none. It comes in empty and
+ * is left empty: only what was used is cleared, as clearing all of it each time would be slow.
+ */
+function lzw(out: ByteWriter, pixels: Uint8Array, minCode: number, dict: Int16Array) {
   out.byte(minCode);
   const clear = 1 << minCode;
   const eoi = clear + 1;
   let codeSize = minCode + 1;
   let next = eoi + 1;
-  const dict = new Map<number, number>();
+  const used: number[] = [];
+  const clearDict = () => {
+    for (const key of used) dict[key] = 0;
+    used.length = 0;
+  };
 
   const block: number[] = [];
   let bitBuf = 0;
@@ -196,18 +205,19 @@ function lzw(out: ByteWriter, pixels: Uint8Array, minCode: number) {
     for (let i = 1; i < pixels.length; i++) {
       const k = pixels[i];
       const key = (prefix << 8) | k;
-      const found = dict.get(key);
-      if (found !== undefined) {
+      const found = dict[key];
+      if (found !== 0) {
         prefix = found;
         continue;
       }
       emit(prefix);
       if (next < 4096) {
-        dict.set(key, next++);
+        dict[key] = next++;
+        used.push(key);
         if (next > 1 << codeSize && codeSize < 12) codeSize++;
       } else {
         emit(clear);
-        dict.clear();
+        clearDict();
         codeSize = minCode + 1;
         next = eoi + 1;
       }
@@ -215,6 +225,7 @@ function lzw(out: ByteWriter, pixels: Uint8Array, minCode: number) {
     }
     emit(prefix);
     emit(eoi);
+    clearDict();
   }
   if (bitCount > 0) {
     block.push(bitBuf & 0xff);
