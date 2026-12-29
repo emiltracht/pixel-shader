@@ -77,21 +77,38 @@ export function compileLit(img: PixelImage, px: Int32Array): Lit {
   // leeway for a bigger step, since ramps often shift hue). A colour
   // with no such neighbour stays as it is, rather than turning a blue
   // sky brown.
-  for (let i = 0; i < colours.length; i++) {
-    let up = -1, upCost = Infinity, dn = -1, dnCost = Infinity;
-    for (let j = 0; j < colours.length; j++) {
-      const dl = lab[j][0] - lab[i][0];
-      if (Math.abs(dl) < 0.015) continue;
+  // Looked for outward from the colour in order of lightness: a step costs
+  // at least its lightness, so past the best cost there is nothing closer.
+  const order = colours.map((_, i) => i).sort((a, b) => lab[a][0] - lab[b][0] || a - b);
+  const at = new Int32Array(order.length);
+  for (let k = 0; k < order.length; k++) at[order[k]] = k;
+  const closest = (i: number, way: number) => {
+    let best = -1, bestCost = Infinity;
+    for (let k = at[i] + way; k >= 0 && k < order.length; k += way) {
+      const j = order[k];
+      const dl = Math.abs(lab[j][0] - lab[i][0]);
+      if (dl > bestCost) break;
+      if (dl < 0.015) continue;
       const dab = Math.hypot(lab[j][1] - lab[i][1], lab[j][2] - lab[i][2]);
-      if (dab > 0.035 + 0.5 * Math.abs(dl) || !sameHue(lab[i], lab[j])) continue;
-      const cost = Math.abs(dl) + 1.5 * dab;
-      if (dl > 0 && cost < upCost) { upCost = cost; up = j; }
-      if (dl < 0 && cost < dnCost) { dnCost = cost; dn = j; }
+      if (dab > 0.035 + 0.5 * dl) continue;
+      const cost = dl + 1.5 * dab;
+      // Equally close: the one that comes first in the art.
+      if (cost > bestCost || (cost === bestCost && j > best) || !sameHue(lab[i], lab[j])) continue;
+      best = j;
+      bestCost = cost;
     }
-    if (up >= 0) brighter.set(colours[i], colours[up]);
+    return best;
+  };
+  const gaps: number[] = [];
+  for (let i = 0; i < colours.length; i++) {
+    const up = closest(i, 1), dn = closest(i, -1);
+    if (up >= 0) {
+      brighter.set(colours[i], colours[up]);
+      gaps.push(lab[up][0] - lab[i][0]);
+    }
     if (dn >= 0) darker.set(colours[i], colours[dn]);
   }
-  const gaps = [...brighter].map(([c, u]) => lab[colours.indexOf(u)][0] - lab[colours.indexOf(c)][0]).sort((a, b) => a - b);
+  gaps.sort((a, b) => a - b);
   // Ramps are spaced unevenly; a step from the upper end of the gaps matches how strong the bands look.
   const step = gaps.length ? clamp(gaps[Math.floor(gaps.length * 0.7)], 0.05, 0.15) : 0.08;
   const lit = { normals: computeNormals(img, px), brighter, darker, colours, lab, step };
