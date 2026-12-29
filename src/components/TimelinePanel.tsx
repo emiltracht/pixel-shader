@@ -1022,7 +1022,7 @@ function Props({ what, at, onClose, name, blend, opacity, mixes, set }: {
                 <div>
                   <div>
                     <Slider
-                      inline
+                      small
                       label="Opacity"
                       value={Math.round((opacity / 255) * 100)}
                       min={0}

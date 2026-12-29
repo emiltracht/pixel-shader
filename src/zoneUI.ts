@@ -1,4 +1,4 @@
-import { EFFECTS, LIGHT_MODES, getBehaviour, param, type BehaviourDef, type ParamDef } from "./engine/behaviours";
+import { LIGHT_MODES, getBehaviour, param, type BehaviourDef, type ParamDef } from "./engine/behaviours";
 import type { BehaviourId, Stamp, Zone } from "./engine/types";
 import { zoneTracks } from "./engine/keys";
 import { NIGHT, cycles, darkerShade, hexToPacked, mixColour, packedToHex } from "./engine/util";
@@ -21,46 +21,49 @@ export const GROUPS: { tab: "natural" | "classic"; label: string; ids: Behaviour
 ];
 
 /**
- * The zone's settings, in groups that read the same in every behaviour.
- * Anything not claimed by another group belongs to the first one.
+ * The zone's settings in at most five groups, the same in every behaviour:
+ * what it's made of, how it moves, how it looks, the pieces it's split into,
+ * and the details.
  */
-export type GroupId = "main" | "direction" | "look" | "pieces" | "smoothing" | "more";
-const GROUP_PARAMS: Partial<Record<GroupId, Set<string>>> = {
-  // Where it goes, and how the wind behaves on the way.
-  direction: new Set(["direction", "gusts", "spread"]),
-  pieces: new Set(["split", "pieceSize", "variation", "stagger"]),
-  // Both take the stiffness out: Wave rolls through each piece, Feather fades each step.
-  smoothing: new Set(["wave", "waveFrom", "waveDir", "waveHold", "waveBand", "feather", "inbetween"]),
+export type GroupId = "what" | "motion" | "look" | "pieces" | "more";
+export const GROUP_ORDER: GroupId[] = ["what", "motion", "look", "pieces", "more"];
+/** Modes with enough to say about what they're made of for a group of its own, and its name. In the others it's part of the motion. */
+const WHAT: Partial<Record<BehaviourId, string>> = {
+  falling: "Leaves", rain: "Drops", snow: "Flakes", drip: "Drips", stars: "Stars", particles: "Particles",
+  shine: "Shine", sparkle: "Sparkles", glow: "Glow", rays: "Beams", relight: "Lamp", wander: "Light", lightning: "Flashes",
 };
-export const GROUP_ORDER: GroupId[] = ["main", "direction", "look", "pieces", "smoothing", "more"];
-/** Behaviours that light or recolour instead of moving pixels: their first group is the Effect. */
-const EFFECT_ONLY = new Set<BehaviourId>([...EFFECTS, "shimmer"]);
+const FALLS = new Set<BehaviourId>(["falling", "rain", "snow"]);
+/** How the pixels between two steps are filled in, and what's left where the art moved away. */
+const FILLS = new Set(["feather", "inbetween", "gap"]);
 
 export function groupOf(p: ParamDef, def: BehaviourDef): GroupId {
+  if (FILLS.has(p.id)) return "look";
   if (p.advanced) return "more";
-  // Which way it goes is never a fine detail: the dial gets its own group, near the top.
-  if (p.id === "direction" && p.kind === "angle") return "direction";
-  if (def.id === "rays" && ["layout", "sourceX", "sourceY", "opening", "variety"].includes(p.id)) return "direction";
-  if (GROUP_PARAMS.smoothing!.has(p.id)) return "smoothing";
-  // The direction's own group, named after it ("Wind", "Falls toward"…), when it has a dial.
-  if (GROUP_PARAMS.direction!.has(p.id) && def.params.some((q) => q.id === "direction" && q.kind === "angle")) return "direction";
-  // Variation, stagger… only make a Pieces group where there are pieces to split.
-  if (GROUP_PARAMS.pieces!.has(p.id) && def.params.some((q) => q.id === "split")) return "pieces";
-  return p.group === "look" ? "look" : "main";
+  switch (p.group) {
+    case "look":
+      return "look";
+    case "pieces":
+      return "pieces";
+    case "smoothing":
+      // Wave rolls through each piece; without pieces, through the whole effect.
+      return def.params.some((q) => q.id === "split") ? "pieces" : "motion";
+    case "what":
+      return WHAT[def.id] ? "what" : "motion";
+    default:
+      return "motion";
+  }
 }
 
 export function groupTitle(g: GroupId, def: BehaviourDef) {
   switch (g) {
-    case "main":
-      return EFFECT_ONLY.has(def.id) ? "Effect" : "Motion";
-    case "direction":
-      return def.params.find((p) => p.id === "direction" && !p.advanced)?.label ?? "Direction";
+    case "what":
+      return WHAT[def.id] ?? "";
+    case "motion":
+      return FALLS.has(def.id) ? "Fall" : "Motion";
     case "look":
       return "Look";
     case "pieces":
       return "Pieces";
-    case "smoothing":
-      return "Smoothing";
     case "more":
       return "Fine-tune";
   }

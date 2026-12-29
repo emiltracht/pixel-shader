@@ -7,6 +7,8 @@ import { cloneFx, packFx, splitFx } from "../src/fx";
 import { flattenGroup, type LayerInfo } from "../src/layers";
 import { rle, unrle } from "../src/persist";
 import { LOCAL_PORTS, tailnetSlots } from "./dev-slots.mjs";
+import { PICTURE_HEIGHT, exact, pictureOf, snapAngle, turned, type Picture, type Values } from "../src/pictures";
+import { optionIcon } from "../src/ui/optionIcons";
 export async function run() {
   const { check, report, result } = groupedChecks();
   // The shortcuts and node settings normally read browser storage when imported.
@@ -54,6 +56,90 @@ export async function run() {
       keyParts("Mod++").join() === (mac ? "⌘,+" : "Ctrl,+") && keyLabel("Mod++") === (mac ? "⌘+" : "Ctrl++"),
       "a literal plus key stays intact with or without Mod");
     report("shortcuts bind, reset and normalize physical keys");
+  }
+
+  // ---- the settings panel's icons and pictures
+  {
+    let missing = "", same = "", ragged = "";
+    for (const def of BEHAVIOURS) for (const p of def.params) {
+      if (p.kind !== "select") continue;
+      const icons = p.options!.map((o) => optionIcon(def.id, p.id, o.value));
+      if (icons.some((g) => !g)) missing += ` ${def.id}.${p.id}`;
+      if (icons.some((g) => g && new Set(g.map((r) => r.length)).size > 1)) ragged += ` ${def.id}.${p.id}`;
+      if (new Set(icons.map((g) => g?.join())).size < icons.length) same += ` ${def.id}.${p.id}`;
+    }
+    check(!missing, `every option has an icon (missing in${missing})`);
+    check(!same, `no two options of a setting share an icon (${same})`);
+    check(!ragged, `every icon is a full grid (${ragged})`);
+    report("settings: every option has its own icon");
+  }
+  {
+    /** Some values across a setting's range, both ends included. */
+    const across = (p: { min: number; max: number; step: number; kind?: string }) => (p.kind === "angle" ? [0, 13, 27, 45, 90, 100, 153, 180, 227, 270, 297, 359] : [0, 0.04, 0.2, 0.5, 0.8, 1].map((k) => Number((p.min + Math.round((k * (p.max - p.min)) / p.step) * p.step).toFixed(3))));
+    const equal = (a: Values, b: Values) => Object.keys(b).every((k) => a[k] === b[k]);
+    /** The cells one drawing puts down in a colour. */
+    const cells = (pic: Picture, v: Values, color: string) => {
+      const on = new Set<string>();
+      pic.draw(v, pic.zoom(v), { rect: () => {}, cell: (x, y, c, w = 1, h = 1) => { if (c === color) for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) on.add(`${x + i},${y + j}`); } });
+      return on;
+    };
+    const joined = (on: Set<string>) => {
+      const [first] = on, seen = new Set([first]), todo = [first];
+      while (todo.length) {
+        const [x, y] = todo.pop()!.split(",").map(Number);
+        for (let i = -1; i < 2; i++) for (let j = -1; j < 2; j++) {
+          const k = `${x + i},${y + j}`;
+          if (on.has(k) && !seen.has(k)) seen.add(k), todo.push(k);
+        }
+      }
+      return seen.size === on.size;
+    };
+    const LINES = new Set(["wave", "water", "rain", "wind", "hanging", "grass"]);
+    const with_: string[] = [];
+    let outside = "", drift = "", back = "", gap = "", keys = "", states = 0;
+    for (const def of BEHAVIOURS) for (const W of [300, 268]) {
+      const base: Values = Object.fromEntries(def.params.map((p) => [p.id, p.default]));
+      // As it comes, and with each choice (and Wave's upright direction) set in turn.
+      const sets = [base, ...def.params.flatMap((p) => (p.kind === "select" ? p.options!.map((o) => ({ ...base, [p.id]: o.value })) : [])), ...(def.id === "wave" ? [{ ...base, direction: 90 }, { ...base, direction: 270, pin: 2 }] : [])];
+      for (const set of sets) {
+        const pic = pictureOf(def, (id) => set[id], () => true, W);
+        if (!pic) continue;
+        if (W === 300 && set === base) with_.push(def.id);
+        const [a, b] = pic.params.map((id) => def.params.find((p) => p.id === id)!);
+        for (const x of across(a)) for (const y of b ? across(b) : [0]) {
+          const v: Values = { [a.id]: x, ...(b && { [b.id]: y }) }, at = `${def.id} ${JSON.stringify(v)}`;
+          states++;
+          const c = pic.zoom(v), [hx, hy] = pic.hold(v);
+          for (const [mx, my] of [pic.mark(v, c), [hx, hy]]) if (!(mx >= 4 && my >= 4 && mx <= W - 4 && my <= PICTURE_HEIGHT - 4)) outside ||= at;
+          if (!equal(pic.move(v, hx, hy, false), v)) drift ||= `${at} → ${JSON.stringify(pic.move(v, hx, hy, false))}`;
+          // Out in steps, and back: every step shows what it showed on the way out.
+          let now = v;
+          const way: Values[] = [];
+          const path = Array.from({ length: 12 }, (_, k) => [hx + k * 11, hy - k * 7]);
+          for (const [px, py] of path) way.push((now = pic.move(now, px, py, false)));
+          for (let k = path.length - 1; k >= 0; k--) {
+            now = pic.move(now, path[k][0], path[k][1], false);
+            // (Right by the middle no angle can be read, so it keeps the one it had.)
+            const near = pic.rays && Math.hypot(path[k][0] - pic.rays[0], path[k][1] - pic.rays[1]) < 6;
+            if (!near && !equal(now, way[k])) back ||= at;
+          }
+          if (LINES.has(def.id) && !joined(cells(pic, v, "#0fe69e"))) gap ||= at;
+          for (const [r, u] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) for (const shift of [false, true]) {
+            const to = pic.key(v, r, u, shift);
+            for (const p of [a, b]) if (p && !(to[p.id] >= p.min && to[p.id] <= p.max)) keys ||= at;
+          }
+        }
+      }
+    }
+    check(!outside, `the handle is always inside the picture (${outside})`);
+    check(!drift, `taking hold of the handle changes nothing (${drift})`);
+    check(!back, `dragging out and back retraces the same values (${back})`);
+    check(!gap, `lines stay in one piece, however steep (${gap})`);
+    check(!keys, `arrow keys stay in range (${keys})`);
+    check(with_.length === 25 && states > 10000, `25 modes have a picture (${with_.length}: ${with_.join(" ")}; ${states} states)`);
+    check(snapAngle(355) === 0 && snapAngle(292) === 297 && Math.abs(exact(297) - 296.565) < 1e-9 && exact(100) === 100, "Shift lands on clean angles");
+    check(turned(359, 1, false) === 0 && turned(0, -1, true) === 333 && turned(100, 1, true) === 117, "arrow keys turn an angle all the way round");
+    report("settings: dragging a picture is exact and reversible");
   }
 
 

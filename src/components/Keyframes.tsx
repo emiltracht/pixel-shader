@@ -82,8 +82,10 @@ export function KeyButton({ p, zone }: { p: ParamDef; zone: Zone }) {
   };
   const label = !keys ? "Keyframe: animate this setting over the loop" : here ? "Remove the key at this frame" : "Add a key at this frame";
   return (
-    // Always there, faint until hovered, so it's clear any setting can change over the loop.
-    <span className={cn("flex items-center", !keys && "opacity-80 transition-opacity group-hover/slider:opacity-100 focus-within:opacity-100")}>
+    // Until it's keyed: only when its setting is pointed at or reached with the keyboard, over the end of its name,
+    // so nothing moves aside for it. (A finger can't point: there it stays.)
+    <span className={cn("flex items-center", !keys && "relative w-0 self-stretch pointer-coarse:w-4")}>
+    <span className={cn("flex items-center", !keys && "absolute top-1/2 right-0 -translate-y-1/2 bg-surface px-1 opacity-0 group-focus-within/slider:opacity-100 group-hover/slider:opacity-100 pointer-coarse:px-0 pointer-coarse:opacity-100")}>
       {keys && (
         <button type="button" aria-label="Previous key" onClick={() => go(-1)} className="flex h-4 w-3 items-center justify-center text-muted hover:text-fg relative before:absolute before:-inset-x-1.5 before:-inset-y-1 before:content-['']"><span className="inline-flex rotate-90"><ChevronIcon /></span></button>
       )}
@@ -106,6 +108,7 @@ export function KeyButton({ p, zone }: { p: ParamDef; zone: Zone }) {
       {keys && (
         <button type="button" aria-label="Next key" onClick={() => go(1)} className="flex h-4 w-3 items-center justify-center text-muted hover:text-fg relative before:absolute before:-inset-x-1.5 before:-inset-y-1 before:content-['']"><span className="inline-flex -rotate-90"><ChevronIcon /></span></button>
       )}
+    </span>
     </span>
   );
 }

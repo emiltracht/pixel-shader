@@ -220,6 +220,7 @@ export function Guide() {
             <P>Select a zone and its settings appear on the right. The ones you'll reach for most:</P>
             <Dl
               items={[
+                ["The picture", "Drag the handle to set the mode's two main settings at once. Hold Shift for angles that make clean pixel lines."],
                 ["Strength", "How far things move, in whole pixels. One or two is usually plenty."],
                 ["Speed", "Counted in cycles per loop, so the motion always lands back where it started."],
                 ["Direction", "Where the wind blows from, or which way something leans or drifts."],

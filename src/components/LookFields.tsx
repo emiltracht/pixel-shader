@@ -225,9 +225,9 @@ export function BlendSelect({ name, value, onChange }: { name: string; value: Bl
 export function MixRows({ zone }: { zone: Zone }) {
   const s = useStore.getState();
   return (
-    <>
+    <div className="grid grid-cols-[repeat(auto-fill,minmax(8.4em,1fr))] items-end gap-x-5 gap-y-2 text-mini">
       <Slider
-        inline
+        small
         label="Opacity"
         value={Math.round(((zone.opacity ?? 255) / 255) * 100)}
         min={0}
@@ -237,10 +237,9 @@ export function MixRows({ zone }: { zone: Zone }) {
         format={(v) => `${v}%`}
         onChange={(v) => s.updateZone(zone.id, { opacity: v >= 100 ? undefined : Math.round(v * 2.55) }, `zone:${zone.id}:props:opacity`)}
       />
-      <div className="grid min-h-7 grid-cols-[var(--label,76px)_minmax(0,1fr)] items-center gap-x-2.5">
-        <HintLabel label="Blend" />
+      <Tip label="How it mixes with what's below" side="top" className="w-full min-w-0">
         <BlendSelect name={zone.name} value={zone.blend} onChange={(blend) => s.updateZone(zone.id, { blend: blend === "normal" ? undefined : blend })} />
-      </div>
-    </>
+      </Tip>
+    </div>
   );
 }
