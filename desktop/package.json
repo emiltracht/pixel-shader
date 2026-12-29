@@ -35,7 +35,7 @@
   },
   "build": {
     "appId": "com.pixel-shader.desktop",
-    "files": ["main.mjs", "aiModel.mjs", "appimage.mjs", "updates.mjs", "preload.cjs", "recent.mjs", "relay.mjs", "web/**/*", "icons/linux/512x512.png"],
+    "files": ["main.mjs", "aiModel.mjs", "appimage.mjs", "extension.mjs", "updates.mjs", "preload.cjs", "recent.mjs", "relay.mjs", "web/**/*", "icons/linux/512x512.png"],
     "asarUnpack": ["node_modules/onnxruntime-node/bin/**"],
     "extraResources": [{ "from": "models", "to": "models", "filter": ["*.onnx"] }],
     "artifactName": "Pixel-Shader-${arch}.${ext}",
@@ -43,9 +43,9 @@
     "electronFuses": { "runAsNode": false, "enableNodeOptionsEnvironmentVariable": false, "enableNodeCliInspectArguments": false, "enableEmbeddedAsarIntegrityValidation": true, "onlyLoadAppFromAsar": true, "grantFileProtocolExtraPrivileges": false },
     "mac": { "target": [{ "target": "dmg", "arch": "universal" }, { "target": "zip", "arch": "universal" }], "category": "public.app-category.graphics-design", "icon": "icons/icon.icns", "identity": "-", "hardenedRuntime": false,
       "files": ["package.json", "!node_modules/onnxruntime-node/bin/napi-v6/{linux,win32}/**", "!node_modules/onnxruntime-node/bin/napi-v6/darwin/*/libonnxruntime.1.*.dylib"], "x64ArchFiles": "**/onnxruntime-node/bin/napi-v6/darwin/**" },
-    "win": { "target": "nsis", "icon": "icons/icon.ico", "files": ["package.json", "!node_modules/onnxruntime-node/bin/napi-v6/{darwin,linux}/**"] },
+    "win": { "target": "nsis", "icon": "icons/icon.ico", "files": ["package.json", "!node_modules/onnxruntime-node/bin/napi-v6/{darwin,linux}/**", "!node_modules/onnxruntime-node/bin/napi-v6/win32/!(${arch})/**"] },
     "linux": { "target": "AppImage", "category": "Graphics", "icon": "icons/linux", "artifactName": "Pixel-Shader-${arch}.${ext}",
-      "files": ["package.json", "!node_modules/onnxruntime-node/bin/napi-v6/{darwin,win32}/**"] },
+      "files": ["package.json", "!node_modules/onnxruntime-node/bin/napi-v6/{darwin,win32}/**", "!node_modules/onnxruntime-node/bin/napi-v6/linux/!(${arch})/**"] },
     "publish": { "provider": "github", "owner": "emiltracht", "repo": "pixel-shader", "releaseType": "draft" }
   }
 }

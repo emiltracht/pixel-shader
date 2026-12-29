@@ -4,7 +4,7 @@
 // every window, the way quitting would drop what wasn't saved; after
 // "install-fails" the next install is electron-updater's own, which fails with
 // nothing downloaded (as one into a folder the user can't write to does), and
-// opening a website prints "openExternal <url>";
+// opening a website prints "openExternal <url>", and a file "openPath <path>";
 // "<paste-as-layer|paste|paste-text|ctrl-shift-v> <devtools target id>" puts an
 // image (or text) on the clipboard and pastes it into that page, as the menu's
 // Paste as Layer does, a plain paste, or the keys pressed, then prints "pasted";
@@ -13,7 +13,7 @@
 // (autosave keeps its tabs);
 // "close-asks <devtools target id>" closes it as the person does, and the
 // question it asks prints "asked <message>" and gets the answer "answer <n>"
-// gave last (the button's index; after "answer hold", it stays up until the next one), and a Save dialog the path "save-to <path>" gave;
+// gave last (the button's index; after "answer hold", or with E2E_ANSWER=hold, it stays up until the next one or its window closes), and a Save dialog the path "save-to <path>" gave;
 // "quit" quits, as ⌘Q does;
 // "window <link>" opens another editor window, with that session or none (the app itself keeps to one);
 // "stale <devtools target id>" hands main.mjs a reply from that page to an
@@ -24,7 +24,10 @@ import { writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
-import { openEditor, pasteAsLayer, setUpdate } from "./main.mjs";
+import { aseprite, openEditor, pasteAsLayer, setUpdate } from "./main.mjs";
+
+// Never the person's own Aseprite: a folder of e2e.mjs's.
+aseprite.folder = join(process.env.XDG_CONFIG_HOME, "aseprite");
 
 app.on("session-created", (s) =>
   s.webRequest.onBeforeRequest((d, done) => {
@@ -43,12 +46,14 @@ updater.autoUpdater.quitAndInstall = function () {
   console.log("quitAndInstall");
   for (const win of BrowserWindow.getAllWindows()) win.webContents.reload();
 };
+shell.openPath = async (path) => (console.log(`openPath ${path}`), "");
 shell.openExternal = async (url) => console.log(`openExternal ${url}`);
-let answer = 1;
+let answer = process.env.E2E_ANSWER === "hold" ? NaN : 1;
 let held = null;
 let saveTo = "";
-dialog.showMessageBox = async (_win, { message }) => (console.log(`asked ${message}`),
-  { response: Number.isNaN(answer) ? await new Promise((res) => (held = res)) : answer });
+// As the real one: closing its window cancels it.
+dialog.showMessageBox = async (win, { message, cancelId }) => (console.log(`asked ${message}`),
+  { response: Number.isNaN(answer) ? await new Promise((res) => (held = res, win.once("closed", () => res(cancelId)))) : answer });
 dialog.showSaveDialog = async () => ({ canceled: !saveTo, filePath: saveTo });
 
 /** 24×16, the e2e sprite's size: one opaque red square in the middle. */

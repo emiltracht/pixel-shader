@@ -63,14 +63,23 @@ export const useBridge = create<BridgeState>(() => ({
   outdated: null,
 }));
 
-/** Download the extension this app ships. */
-export function downloadExtension() {
+const RESTART = "The Aseprite extension is up to date. Restart Aseprite if it's open";
+
+/** Get the extension this app ships: the desktop app updates the one in Aseprite, or has Aseprite install it; the website downloads it. */
+export async function getExtension() {
+  const done = await window.pixelShaderDesktop?.updateExtension();
+  if (done === "opened") return;
+  if (done === "updated" || done === "current") return useStore.getState().notify(RESTART);
   const a = document.createElement("a");
   a.href = EXTENSION_URL;
   a.download = "pixel-shader.aseprite-extension";
   a.click();
   count("extension");
 }
+
+/** The desktop app: what it did about the extension by itself. Returns an unsubscribe. */
+export const watchExtension = () => window.pixelShaderDesktop?.onExtension((what) => what === "updated" ? useStore.getState().notify(RESTART)
+  : useStore.getState().notify("Couldn't update the Aseprite extension", { label: "Install it", run: getExtension }));
 
 interface Saved {
   sid: string;
@@ -598,8 +607,8 @@ async function receiveSprite(head: SpriteHeader, blobs: Uint8Array[]) {
   useBridge.setState({ tabId: saved.tabId, spriteName: doc.imageName, status: "connected", error: null, outdated });
   if (outdated && !wasOutdated) {
     useStore.getState().notify(
-      `Opened ${doc.imageName}. Your Aseprite extension is too old (${outdated}; the new one is ${__EXTENSION_VERSION__}): it can lose parts of newer animations. Download the new one and double-click to install over the old one`,
-      { label: "Download", run: downloadExtension },
+      `Opened ${doc.imageName}. Your Aseprite extension is too old (${outdated}; the new one is ${__EXTENSION_VERSION__}): it can lose parts of newer animations${DESKTOP ? "" : ". Download the new one and double-click to install over the old one"}`,
+      { label: DESKTOP ? "Update" : "Download", run: getExtension },
     );
   } else useStore.getState().notify([`${live ? "Updated" : "Opened"} ${doc.imageName} from Aseprite`, ...notes].join(". "));
   // Restricted mode is explained once per file it opens, not on every update.

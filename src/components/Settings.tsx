@@ -9,6 +9,7 @@ import { DialogHead } from "./Overlays";
 import { restartTour } from "./Onboarding";
 import { BUILT_IN, addTheme, parseTheme, removeTheme, setFont, setTheme, themeJson, useFont, useTheme, type Theme } from "../theme";
 import { download } from "../io";
+import { getExtension } from "../bridge/session";
 import { CloseIcon, ResetIcon } from "../ui/icons";
 
 /** Keys the browser keeps for itself, or that paste and copy. */
@@ -131,6 +132,7 @@ export function SettingsDialog() {
             )}
             {page === "editor" && (
               <>
+      <ExtensionSection />
       <div className="border-b border-edge px-5 py-4">
         <Heading>Selection</Heading>
         <label className="flex cursor-pointer items-center justify-between gap-6">
@@ -237,6 +239,28 @@ export function SettingsDialog() {
 }
 
 /** One setting: what it is on the left, its control on the right. */
+/** The desktop app updates the extension in Aseprite with itself (desktop/extension.mjs). */
+function ExtensionSection() {
+  const desktop = window.pixelShaderDesktop;
+  const [state, setState] = useState<ExtensionState | null>(null);
+  useEffect(() => void desktop?.extension().then(setState), [desktop]);
+  if (!desktop || !state) return null;
+  return (
+    <div className="border-b border-edge px-5 py-4">
+      <Heading>Aseprite</Heading>
+      {state.installed ? (
+        <Option title="Keep the extension up to date" body={`Version ${state.installed} is installed.`}>
+          <Switch checked={state.keep} onChange={(v) => void desktop.keepExtension(v).then(setState)} label="Keep the extension up to date" />
+        </Option>
+      ) : (
+        <Option title="Extension" body="Animate from inside Aseprite.">
+          <Button variant="subtle" className="h-7 shrink-0 px-2.5 text-mini" onClick={getExtension}>Install in Aseprite</Button>
+        </Option>
+      )}
+    </div>
+  );
+}
+
 function Option({ title, body, children }: { title: string; body: string; children: React.ReactNode }) {
   return (
     <div className="flex items-center justify-between gap-6">

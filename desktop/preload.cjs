@@ -54,6 +54,21 @@ contextBridge.exposeInMainWorld("pixelShaderDesktop", {
     close = fn;
     return () => close === fn && (close = null);
   },
+  /** The Aseprite extension: { shipped, installed, keep } (versions; `installed` null when there's none it can update; `keep`: whether the app updates it). */
+  extension: () => ipcRenderer.invoke("extension"),
+  keepExtension: (keep) => ipcRenderer.invoke("extension-keep", keep),
+  /** Updates it now, or opens it in Aseprite to install: "updated", "current", "opened" or "failed". */
+  updateExtension: () => ipcRenderer.invoke("extension-update"),
+  /** Calls back with "updated" or "failed" once the app updated it by itself (or tried); returns an unsubscribe. */
+  onExtension(callback) {
+    const ask = async () => {
+      const what = await ipcRenderer.invoke("extension-news");
+      if (what) callback(what);
+    };
+    ipcRenderer.on("extension-news", ask);
+    ask();
+    return () => ipcRenderer.off("extension-news", ask);
+  },
   askSave: (name, aseprite) => ipcRenderer.invoke("ask-save", name, aseprite),
   saveFile: (path, name, bytes) => ipcRenderer.invoke("save-file", path, name, bytes),
   /** The menu bar's state for this window: main.mjs builds the menu bar from it on macOS. */

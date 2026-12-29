@@ -19,9 +19,10 @@ const run = (args, env = process.env) => execFileSync(process.execPath, args, { 
 
 run(["scripts/check-legal.mjs"]);
 run(["scripts/build-extension.mjs"]);
+const zip = await JSZip.loadAsync(readFileSync(join(root, "public/pixel-shader.aseprite-extension")));
+const extension = Object.fromEntries(await Promise.all(Object.keys(zip.files).map(async (f) => [f, await zip.file(f).async("string")])));
 if (process.argv.includes("--release")) {
-  const zip = await JSZip.loadAsync(readFileSync(join(root, "public/pixel-shader.aseprite-extension")));
-  const config = await zip.file("plugin.lua").async("string");
+  const config = extension["plugin.lua"];
   const relay = config.match(/relayUrl = "([^"]*)"/)?.[1];
   const site = config.match(/appUrl = "([^"]*)"/)?.[1];
   if (!relay?.startsWith("https://") || !site?.startsWith("https://")) {
@@ -37,6 +38,8 @@ run(["node_modules/vite/bin/vite.js", "build", "--outDir", "desktop/web"], {
 });
 // When this build was made: the Mac app offers a patch release once its build is a week old (updates.mjs).
 writeFileSync(join(here, "web/build.json"), JSON.stringify({ builtAt: new Date().toISOString() }));
+// The extension's files, for updating the copy in Aseprite (extension.mjs).
+writeFileSync(join(here, "web/extension.json"), JSON.stringify({ version: JSON.parse(extension["package.json"]).version, files: extension }));
 // The app icons, crisp at every size (desktop/icons).
 writeIcons();
 // The desktop app also ships its own production dependencies (the relay, the updater, the object finder's runtime).
