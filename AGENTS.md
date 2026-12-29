@@ -17,7 +17,7 @@ To see how a mode is wired, grep its id with the quotes: `git grep -n '"drip"'`.
 | Rendering in the app | `src/runtime.ts`, `composite.ts`, `compileWorker.ts`, `renderWorker.ts` |
 | Files and export | `src/ase.ts`, `aseWrite.ts`, `io.ts`, `exporters.ts` (GIF, sheet, frames), `src/engine/gif.ts`, `src/components/ExportDialog.tsx` |
 | Editor UI | `src/components/`: `Stage.tsx`, `ZonesPanel.tsx` (mode picker), `Inspector.tsx` (zone settings; the picture on top is `Picture.tsx` + `src/pictures.ts`), `TimelinePanel.tsx`, `LayersPanel.tsx`, `Node*.tsx` + `nodesUI.ts` |
-| Shared UI | `src/ui/primitives.tsx` (buttons, sliders, popovers), `icons.tsx` (UI icons), `optionIcons.ts` (an icon for each option), `ModeIcon.tsx` + `src/assets/mode-icons/` (PNG overrides, `templates/sheet.png`); cursors `src/components/PixelCursor.tsx` + `public/cursor/` |
+| Shared UI | `src/ui/primitives.tsx` (buttons, sliders, popovers), `icons.tsx` (UI icons), `optionIcons.ts` (an icon for each option), `ModeIcon.tsx` + `src/assets/mode-icons/` (PNG overrides, `templates/sheet.png`); cursors `src/components/PixelCursor.tsx` + `src/assets/cursor/` |
 | Presets, demo art | `src/presets.ts`, `src/assets/demo/`, `src/assets/gallery/`, `src/sample.ts` |
 | Landing and guide | `src/components/Welcome.tsx`, `Gallery.tsx`, `Starfield.tsx`, `Guide.tsx`; `src/components/landing.css` |
 | Aseprite link | Extension `aseprite/pixel-shader/` (Lua); app side `src/bridge/` (`wire.ts` crypto, `session.ts`, `convert.ts`, `extension.ts` version check); relay `relay/` (Cloudflare Worker) |

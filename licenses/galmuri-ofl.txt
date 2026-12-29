@@ -1,4 +1,4 @@
-PixelShaderUI7 (public/fonts/pixel-shader-ui-7.woff2), the UI's pixel font
+PixelShaderUI7 (src/assets/fonts/pixel-shader-ui-7.woff2), the UI's pixel font
 A modified version of Galmuri7 2.40.3 by Lee Minseo, https://github.com/quiple/galmuri
 Modified: cut down to Latin, Greek and symbol characters and renamed, since
 "Galmuri" is a Reserved Font Name. Released under the same licence.
