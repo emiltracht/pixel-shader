@@ -165,12 +165,20 @@ return function(M)
     -- answered: a connection can die without Aseprite noticing (after sleep,
     -- or a long idle), and then everything sent is lost.
     local up, browser, heard = false, false, os.time()
+    -- What closing the app would lose, as it says: changes that aren't in the
+    -- sprite yet, and layers the sprite can't take. `tells`: it's an app that
+    -- says so, and closes when asked; older ones stay open.
+    local edited, extra, tells = false, false, false
+    -- Whether this window is on screen, whether the app was ever connected,
+    -- the export to close after, and the message that asks the app to close,
+    -- until it answers.
+    local shown, met, exports, leaving, going = true, false, 0, nil, nil
     local session = {}
     current = session
 
     local function status(text)
       if M.log then M.log(text) end -- tests
-      if dlg and not closed then dlg:modify { id = "status", text = text } end
+      if dlg and shown and not closed then dlg:modify { id = "status", text = text } end
     end
 
     local function send(header, blobs)
@@ -183,7 +191,7 @@ return function(M)
 
     local function reconnect()
       status("Reconnecting…")
-      up, browser = false, false
+      up, browser, leaving = false, false, nil
       ws:close()
       ws:connect()
     end
@@ -213,7 +221,83 @@ return function(M)
         ", then click Export to Aseprite.")
     end
 
+    local function after(seconds, f)
+      local t
+      t = Timer { interval = seconds, ontick = function()
+        t:stop()
+        if not closed then f() end
+      end }
+      t:start()
+    end
+
+    -- Asks the app to close the sprite there too: its tab, and its window when
+    -- nothing else is open in it. This session ends once it has ("closed").
+    -- With changes we hadn't heard of it stays open ("kept").
+    local function closeApp(discard)
+      if not tells then return session.close() end
+      local mine = { t = "close", discard = discard }
+      going = mine
+      if not pcall(send, mine) then return session.close() end
+      after(5, function() if going == mine then session.close() end end)
+    end
+
+    local function show()
+      if shown then return end
+      shown = true
+      dlg:show { wait = false }
+    end
+
+    local function askToSave()
+      if closed then return end
+      -- Nowhere to write them: the app stays open with them.
+      if not spriteOpen(sprite) then return session.close() end
+      -- What's discarded is what the app has now, not what's changed there later.
+      pcall(send, { t = "asking" })
+      local choice
+      local kept = extra
+      if kept then
+        choice = ask("Pixel Shader", { "Layers you added in Pixel Shader can't go into the sprite.",
+          "To keep them, save a project in Pixel Shader." }, { "Keep Pixel Shader Open", "Discard Changes", "Cancel" })
+      else
+        choice = ask("Pixel Shader", { "The sprite doesn't have your latest changes to the animation." },
+          { "Save to Sprite", "Discard Changes", "Cancel" })
+      end
+      if closed then return end
+      if choice == 2 then return closeApp(true) end
+      if choice == 1 and kept then return session.close() end
+      show()
+      if choice ~= 1 then return end
+      -- It closes once they're written (applyResult).
+      exports = exports + 1
+      leaving = "close" .. exports
+      if not browser or not pcall(send, { t = "export", id = leaving }) then
+        leaving = nil
+        return status("Not saved: the app isn't connected.")
+      end
+      status("Saving the animation to the sprite…")
+    end
+
+    -- The person closed this window. What closing the app would lose is asked
+    -- about first.
+    local function leave()
+      shown = false
+      if closed then return end
+      leaving = nil
+      if not browser then
+        -- The app is still starting: it's told to close once it's there.
+        if met or not (opened or launched) then return session.close() end
+        local mine = { t = "close" }
+        going = mine
+        return after(30, function() if going == mine then session.close() end end)
+      end
+      if not (edited or extra) then return closeApp(false) end
+      -- Just after onclose: a window shown again during it stays closed.
+      after(0.01, askToSave)
+    end
+
     local function applyResult(head, blobs)
+      local last = leaving and head.id == leaving
+      leaving = nil
       -- The answer names its export, so a late one can't settle a newer export.
       local function applied(ok, message) send { t = "applied", id = head.id, ok = ok, message = message } end
       if not spriteOpen(sprite) then
@@ -239,6 +323,7 @@ return function(M)
         applied(true, msg)
         if M.onApplied then M.onApplied(sprite) end -- tests
         status(msg .. ". Undo with " .. (app.os.macos and "Cmd" or "Ctrl") .. "+Z.")
+        if last then closeApp(false) end -- it says if there are newer changes
       else
         applied(false, tostring(layers))
         status("Couldn't write the animation: " .. tostring(layers))
@@ -247,9 +332,25 @@ return function(M)
 
     local function onMessage(header, blobs)
       if header.t == "hello" then
+        -- Closed while the app was starting (or the link was down): it can go now.
+        if going and not tells then return session.close() end
+        if going then return send(going) end
         if header.needSprite then sendSprite() end
       elseif header.t == "result" then
         applyResult(header, blobs)
+      elseif header.t == "edited" then
+        edited, extra, tells = header.edited == true, header.layers == true, true
+      elseif header.t == "closed" then
+        session.close()
+      elseif header.t == "kept" then
+        -- Changes made since: they're asked about too.
+        if going then
+          going = nil
+          askToSave()
+        end
+      elseif header.t == "unsent" and leaving and header.id == leaving then
+        leaving = nil
+        status("Not saved. See Pixel Shader for why.")
       end
     end
 
@@ -262,7 +363,7 @@ return function(M)
       if dlg then dlg:close() end
     end
 
-    dlg = Dialog { title = "Pixel Shader", onclose = function() session.close() end }
+    dlg = Dialog { title = "Pixel Shader", onclose = leave }
     dlg:label { id = "status", text = "Connecting…" }
     dlg:newrow()
     dlg:label { text = "Edit your own layers; each animated one plays on a layer right above it." }
@@ -282,7 +383,7 @@ return function(M)
       if url then openUrl(url) end
     end }
     dlg:button { id = "resend", text = "Send art again", onclick = function() sendSprite() end }
-    dlg:button { id = "stop", text = "Disconnect", onclick = function() session.close() end }
+    dlg:button { id = "stop", text = "Close", onclick = function() dlg:close() end }
     dlg:show { wait = false }
 
     -- The desktop app isn't running: the relay on the web, and the app in the browser.
@@ -335,7 +436,7 @@ return function(M)
               end
             end
             if failed then
-              up, browser = false, false
+              up, browser, leaving = false, false, nil
               -- The app isn't running (or a crash left its token): start it, once.
               if desktop and not opened and not launched and startApp() then launched = true end
             else
@@ -358,6 +459,9 @@ return function(M)
               -- (Aseprite's json.decode gives userdata objects, not tables.)
               if ok and msg and msg.t == "peers" then
                 browser = msg.web and true or false
+                if browser then met = true else leaving = nil end
+                -- It closed before its answer got here.
+                if going and met and not browser then return session.close() end
                 local who = desktop and "The app" or "Browser"
                 if msg.web then status(who .. " connected (end-to-end encrypted).")
                 else status(desktop and "Waiting for the app…" or "Waiting for the browser…") end

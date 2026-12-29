@@ -5,11 +5,12 @@ import { useStore, type Doc } from "./store";
 
 /**
  * Per tab: how many edits it has had, how many of them are saved (in a project file, or written
- * into Aseprite), and, in the desktop app, the project file it was last saved to.
+ * into Aseprite), how many are written into Aseprite, and, in the desktop app, the project file it
+ * was last saved to.
  */
-export const useSaved = create<{ edits: Record<string, number>; saved: Record<string, number>; paths: Record<string, string> }>(
-  () => ({ edits: {}, saved: {}, paths: {} }),
-);
+export const useSaved = create<{
+  edits: Record<string, number>; saved: Record<string, number>; written: Record<string, number>; paths: Record<string, string>;
+}>(() => ({ edits: {}, saved: {}, written: {}, paths: {} }));
 
 export const unsaved = (id: string) => {
   const s = useSaved.getState();
@@ -21,6 +22,15 @@ export const markEdited = (id: string) => useSaved.setState((s) => ({ edits: { .
 /** Saved up to edit `at` (taken when the save began: an edit made meanwhile stays unsaved). */
 export const markSaved = (id: string, at = useSaved.getState().edits[id] ?? 0) =>
   useSaved.setState((s) => ({ saved: { ...s.saved, [id]: at } }));
+
+/** Whether a sprite's tab has edits its sprite in Aseprite doesn't: a project file doesn't put them there. */
+export const unwritten = (id: string) => {
+  const s = useSaved.getState();
+  return (s.edits[id] ?? 0) !== (s.written[id] ?? 0);
+};
+
+export const markWritten = (id: string, at = useSaved.getState().edits[id] ?? 0) =>
+  useSaved.setState((s) => ({ written: { ...s.written, [id]: at } }));
 
 /** Zones or layers that would be lost: an image on its own opens again from its file. */
 export const hasWork = (d: Pick<Doc, "image" | "zones" | "layers">) => !!d.image && (d.zones.length > 0 || d.layers.length > 1);

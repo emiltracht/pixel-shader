@@ -54,20 +54,29 @@ function WebSocket(t)
   return s
 end
 function Timer(opts)
-  local t = { ontick = opts.ontick }
+  local t = { ontick = opts.ontick, interval = opts.interval }
   function t:start() self.running = true end
   function t:stop() self.running = false end
   timers[#timers + 1] = t
   return t
 end
-function Dialog()
-  local d = { data = {}, buttons = {} }
+function Dialog(opts)
+  local d = { shows = 0, data = {}, buttons = {} }
   function d:label() return d end
   function d:newrow() return d end
   function d:check() return d end
   function d:button(b) d.buttons[b.id] = b; return d end
-  function d:show() end
-  function d:close() d.closed = true end
+  function d:show()
+    if d.closing then return end -- as in Aseprite: lost during onclose
+    d.shows, d.closed = d.shows + 1, false
+  end
+  function d:close()
+    if d.closed then return end
+    d.closed = true
+    d.closing = true
+    if opts.onclose then opts.onclose() end
+    d.closing = false
+  end
   function d:modify(m) if m.id == "open" then d.openText = m.text end end
   dialogs[#dialogs + 1] = d
   return d
@@ -158,7 +167,7 @@ s.on(K.CLOSE)
 timers[1].ontick()
 check(#s.sent == 4, "no ping while not connected")
 Link.stop()
-check(d.closed and not timers[1].running, "Disconnect closes the window and the timer")
+check(d.closed and not timers[1].running, "stop closes the window and the timer")
 
 -- Automatic (the default), the app not running: the browser, even when it has run here.
 reset(nil, HOME, APPIMAGE)
@@ -308,3 +317,206 @@ check(#sockets[1].sent == 1 and #sockets[2].sent == 1, "two sessions: a handoff 
 report("session", sockets[1].sent[1])
 report("session", sockets[2].sent[1])
 Link.stop()
+
+-- Closing the window closes the app too, after asking about changes that aren't in the sprite.
+-- Messages here go around the wire's encryption: `told` is what the app was sent.
+local told
+local encode = M.wire.encode
+M.wire.encode = function(header, blobs)
+  if header.t ~= "open" then told[#told + 1] = header end
+  return encode({ t = header.t }, blobs)
+end
+M.wire.open = function(_, data) return data end
+M.wire.decode = function(data) return data, {} end
+M.sprite.sourceTree = function() return {} end
+M.sprite.assignIds = function() end
+M.sprite.handEdits = function() return {} end
+app.refresh = function() end
+local writes
+M.sprite.apply = function() return writes() end
+--- A session with the app connected, which says what closing it would lose.
+local function linked(edited, layers)
+  reset(TOKEN, HOME)
+  told = {}
+  app.sprites = { sprite }
+  writes = function() return 1, 36 end
+  Link.start({})
+  local s, d = sockets[1], dialogs[1]
+  s.on(K.OPEN)
+  s.on(K.TEXT, '{"t":"peers","aseprite":true,"web":true}')
+  s.on(K.BINARY, { t = "edited", edited = edited, layers = layers })
+  return s, d
+end
+--- Runs the timers waiting for up to `seconds`.
+local function pass(seconds)
+  for i = 2, #timers do
+    local t = timers[i]
+    if t.running and t.interval <= seconds then t.ontick() end
+  end
+end
+--- The person closes the window, and what waits for that runs.
+local function leave(d)
+  d:close()
+  pass(0.1)
+end
+local function last() return told[#told] or {} end
+--- What the app was sent, in order: "asking export applied".
+local function heard()
+  local out = {}
+  for _, h in ipairs(told) do out[#out + 1] = h.t .. (h.discard and "!" or "") end
+  return table.concat(out, " ")
+end
+local function is(want, what) check(heard() == want, what .. ": want " .. want .. ", got " .. heard()) end
+
+s, d = linked(false)
+leave(d)
+is("close", "closed with nothing unsaved")
+check(#asked == 0 and not s.closed, "...no question, and the link waits for the app's answer")
+s.on(K.BINARY, { t = "closed" })
+check(s.closed and not timers[1].running, "...then ends")
+s, d = linked(false)
+d.buttons.stop.onclick()
+is("close", "the Close button closes the app as the window's own does")
+s.on(K.TEXT, '{"t":"peers","aseprite":true,"web":false}')
+check(s.closed, "the app went without an answer: the link ends")
+s, d = linked(false)
+leave(d)
+pass(5)
+check(s.closed, "no answer from the app: the link ends anyway")
+
+s, d = linked(true)
+answer = 2
+leave(d)
+is("asking close!", "Discard Changes")
+s.on(K.BINARY, { t = "closed" })
+check(#asked == 1 and s.closed, "Discard Changes: closed without them")
+-- Changed in the app while the question was up, or just as the window closed: asked about again.
+for _, edited in ipairs({ true, false }) do
+  s, d = linked(edited)
+  answer = 2
+  leave(d)
+  answer = 3
+  s.on(K.BINARY, { t = "edited", edited = true })
+  s.on(K.BINARY, { t = "kept" })
+  check(#asked == (edited and 2 or 1) and not s.closed and not d.closed and d.shows == 2, "newer changes: asked about, and Cancel keeps them")
+  pass(5)
+  check(not s.closed, "newer changes: the wait for the app's answer is over")
+  Link.stop()
+end
+
+for _, a in ipairs({ 3, false }) do -- Cancel, or the question closed
+  s, d = linked(true)
+  answer = a or nil
+  leave(d)
+  is("asking", "Cancel")
+  check(#asked == 1 and not s.closed and not d.closed and d.shows == 2, "Cancel: the window is back, still linked")
+  s.on(K.BINARY, { t = "result", id = "1" })
+  check(last().t == "applied" and not s.closed, "an export after Cancel keeps the window open")
+  Link.stop()
+end
+
+s, d = linked(true)
+answer = 1
+leave(d)
+is("asking export", "Save to Sprite: the app is asked to export first")
+check(not s.closed and not d.closed, "Save to Sprite: open until it's written")
+s.on(K.BINARY, { t = "result", id = last().id })
+is("asking export applied close", "Save to Sprite: written, then closed")
+check(told[3].ok == true, "Save to Sprite: written")
+-- Changed in the app while it was written.
+answer = 3
+s.on(K.BINARY, { t = "kept" })
+check(#asked == 2 and not s.closed and not d.closed and d.shows == 2, "changes made while saving: asked about, still linked")
+Link.stop()
+
+s, d = linked(true)
+answer = 1
+leave(d)
+writes = function() error("disk full") end
+s.on(K.BINARY, { t = "result", id = last().id })
+check(last().t == "applied" and last().ok == false and not s.closed and not d.closed, "Save to Sprite: not written, so nothing closes")
+writes = function() return 1, 36 end
+s.on(K.BINARY, { t = "result", id = "4" })
+check(last().t == "applied" and not s.closed, "...and a later export doesn't close either")
+Link.stop()
+check(last().t == "applied", "another command takes over: the app's tab stays")
+
+-- Save to Sprite, and its export never comes: a later one is only an export.
+for what, lose in pairs({
+  ["the link dropped"] = function(s)
+    s.on(K.CLOSE)
+    s.on(K.OPEN)
+    s.on(K.TEXT, '{"t":"peers","aseprite":true,"web":true}')
+  end,
+  ["the app reloaded"] = function(s)
+    s.on(K.TEXT, '{"t":"peers","aseprite":true,"web":false}')
+    s.on(K.TEXT, '{"t":"peers","aseprite":true,"web":true}')
+  end,
+  ["the app couldn't export"] = function(s) s.on(K.BINARY, { t = "unsent", id = last().id }) end,
+  ["another export was on its way"] = function() end,
+}) do
+  s, d = linked(true)
+  answer = 1
+  leave(d)
+  lose(s)
+  s.on(K.BINARY, { t = "result", id = "5" })
+  check(last().t == "applied" and not s.closed and not d.closed, "Save to Sprite, " .. what .. ": a later export doesn't close")
+  Link.stop()
+end
+
+-- Layers added in the app can't go into the sprite: that isn't offered.
+s, d = linked(true, true)
+answer = 1
+leave(d)
+is("asking", "layers of the app's own")
+check(asked[1].buttons[1] == "Keep Pixel Shader Open" and s.closed and d.closed, "layers of the app's own: the app stays open with them")
+
+s, d = linked(true)
+app.sprites = {}
+leave(d)
+check(#asked == 0 and #told == 0 and s.closed, "the sprite is gone and the app has changes: the app stays open with them")
+
+s, d = linked(true)
+s.on(K.TEXT, '{"t":"peers","aseprite":true,"web":false}')
+leave(d)
+check(#asked == 0 and #told == 0 and s.closed, "the app is closed already: no question")
+
+-- Closed before the app was there: it's told once it is, and gets no sprite.
+local function starting()
+  reset(TOKEN, HOME)
+  told, app.sprites = {}, { sprite }
+  Link.start({})
+  sockets[1].on(K.OPEN)
+  leave(dialogs[1])
+  return sockets[1], dialogs[1]
+end
+s, d = starting()
+check(not s.closed and #told == 0, "closed while the app starts: waits for it")
+s.on(K.TEXT, '{"t":"peers","aseprite":true,"web":true}')
+s.on(K.BINARY, { t = "edited", edited = false })
+s.on(K.BINARY, { t = "hello", needSprite = true })
+is("close", "closed while the app starts: it closes once it's there")
+s.on(K.BINARY, { t = "closed" })
+check(s.closed, "...and the link ends")
+s = starting()
+s.on(K.TEXT, '{"t":"peers","aseprite":true,"web":true}')
+s.on(K.BINARY, { t = "hello", needSprite = true })
+check(#told == 0 and s.closed, "closed while an older app starts: the link ends, as before")
+s = starting()
+pass(30)
+check(s.closed, "the app never came: the link ends")
+-- Nothing was opened yet: nothing to wait for.
+reset(TOKEN, HOME)
+Link.start({})
+leave(dialogs[1])
+check(sockets[1].closed, "closed before anything was opened: the link ends")
+
+-- An app from before it could close: this window just closes.
+reset(TOKEN, HOME)
+told = {}
+Link.start({})
+s, d = sockets[1], dialogs[1]
+s.on(K.OPEN)
+s.on(K.TEXT, '{"t":"peers","aseprite":true,"web":true}')
+leave(d)
+check(#told == 0 and s.closed, "an older app: nothing sent, the link ends")

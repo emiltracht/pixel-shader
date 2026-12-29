@@ -206,6 +206,9 @@ export function uidsOf(layers: LayerInfo[]) {
   return out;
 }
 
+/** Whether it has layers added in the app: they have no pixels in Aseprite, so an export leaves them out. */
+export const hasOwnLayers = (layers: LayerInfo[]) => layers.some((l) => !isGroup(l) && !fromSprite(l.id));
+
 /** The tree to mirror: the sprite's layers and the app's groups (layers added in the app have no pixels in Aseprite). */
 function treeOf(layers: LayerInfo[], uids: Map<string, string>): TreeEntry[] {
   return layers.filter((l) => isGroup(l) || fromSprite(l.id)).map((l) => ({

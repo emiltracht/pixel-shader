@@ -46,6 +46,11 @@ the root `npm test` never download Electron. It uses the root's
   from Aseprite, *Export to Aseprite*), then autosave lets go of its tabs, so
   the next launch starts on the start screen. After a crash or a restart into an
   update, autosave brings the tabs back, and they count as unsaved.
+- Closing the extension's window in Aseprite closes the sprite's tab here, and
+  the window when no other art is open in it. The app tells the extension what
+  that would lose (`edited`), so the question comes up in Aseprite, which then
+  sends `export`, `close` or neither. The app has the last word: `closed`, or
+  `kept` when there are changes the person wasn't asked about.
 - `preload.cjs` gives the editor `window.pixelShaderDesktop`: the update
   button (in the header and on the start screen), and the autosave each
   window saves before *Restart to update* installs, again while edits come

@@ -1,12 +1,12 @@
 import { create } from "zustand";
-import { loadTab } from "../persist";
+import { deleteTab, loadTab } from "../persist";
 import { useStore } from "../store";
 import { useArtNotice } from "../artFrames";
-import { docToProject, docToResult, spriteToDoc, type CelAt, type CelInfo, type SpriteHeader } from "./convert";
+import { docToProject, docToResult, hasOwnLayers, spriteToDoc, type CelAt, type CelInfo, type SpriteHeader } from "./convert";
 import { EXTENSION_URL, outdatedExtension } from "./extension";
 import { Channel, FROM_APP, FROM_ASEPRITE, decodeMessage, encodeMessage, fromBase64Url } from "./wire";
 import { count } from "../stats";
-import { hasWork, markEdited, markSaved, unsaved, useSaved } from "../saved";
+import { hasWork, markEdited, markSaved, markWritten, unsaved, unwritten, useSaved } from "../saved";
 
 /**
  * The live link to the Aseprite extension.
@@ -85,6 +85,8 @@ interface Saved {
   fxLayers?: boolean;
   /** The extension writes a layer's blend mode and opacity. */
   layerMix?: boolean;
+  /** The sprite has every edit of its tab. Not so when it isn't known: closing asks then. */
+  written?: boolean;
 }
 
 let ws: WebSocket | null = null;
@@ -116,7 +118,7 @@ function persist() {
   remember();
 }
 
-type Resume = Pick<Saved, "tabId" | "spriteName" | "cels" | "extension" | "fxLayers" | "layerMix"> & { received: number; at: number };
+type Resume = Pick<Saved, "tabId" | "spriteName" | "cels" | "extension" | "fxLayers" | "layerMix" | "written"> & { received: number; at: number };
 
 /** The desktop app's entry for a session (RESUME_KEY), if any. */
 function resumed(sid: string): Resume | null {
@@ -131,10 +133,10 @@ function resumed(sid: string): Resume | null {
 
 function remember() {
   if (!DESKTOP || !saved) return;
-  const { sid, tabId, spriteName, cels, extension, fxLayers, layerMix } = saved;
+  const { sid, tabId, spriteName, cels, extension, fxLayers, layerMix, written } = saved;
   try {
     const fresh = localStorage.getItem(RESUME_KEY + sid) === null;
-    const entry: Resume = { tabId, spriteName, cels, extension, fxLayers, layerMix, received: lastReceived(sid), at: Date.now() };
+    const entry: Resume = { tabId, spriteName, cels, extension, fxLayers, layerMix, written, received: lastReceived(sid), at: Date.now() };
     localStorage.setItem(RESUME_KEY + sid, JSON.stringify(entry));
     if (!fresh) return;
     // As many sessions as RECEIVED_KEY keeps; the oldest go.
@@ -260,6 +262,9 @@ if (DESKTOP) {
 export function startBridge() {
   if (started) return;
   started = true;
+  useSaved.subscribe(tellEdited);
+  useBridge.subscribe(tellEdited);
+  useStore.subscribe((s, prev) => s.tabs !== prev.tabs && tellEdited());
   if (DESKTOP) return void (waiting.length ? takeWaiting() : takeLink(new URLSearchParams()));
   // A browser may hand a new link to a tab that's already open, which only
   // changes the fragment and doesn't reload the page.
@@ -278,17 +283,105 @@ export function startBridge() {
   takeLink(new URLSearchParams(location.hash.slice(1)));
 }
 
-/** Leaves the session this window has for the one in `hash`. */
-function switchLink(hash: URLSearchParams) {
+/** Drops the connection; an export still waiting for its answer fails with `why`. */
+function disconnect(why: string) {
   const old = ws;
   ws = null;
   old?.close();
   window.clearInterval(pingTimer);
   window.clearTimeout(retryTimer);
   retry = 0;
-  pendingExport?.(false, "A new link from Aseprite took over.");
+  pendingExport?.(false, why);
   pendingExport = null;
+}
+
+/** Leaves the session this window has for the one in `hash`. */
+function switchLink(hash: URLSearchParams) {
+  disconnect("A new link from Aseprite took over.");
+  // Edits its tab gets from here on aren't followed.
+  if (saved && !isSame(parseLink(hash))) {
+    saved.written = false;
+    remember();
+  }
   takeLink(hash);
+}
+
+/** The tab holding the sprite, while it's open. */
+function spriteTab() {
+  const { tabId } = useBridge.getState();
+  return useStore.getState().tabs.find((t) => t.id === tabId)?.id;
+}
+
+/** How many edits the sprite's tab has had; null without one. */
+function editsNow() {
+  const tab = spriteTab();
+  return tab ? (useSaved.getState().edits[tab] ?? 0) : null;
+}
+
+/** What closing the sprite's tab would lose: edits the sprite doesn't have, and layers it can't take that aren't in a project file. */
+function atRisk() {
+  const tab = spriteTab();
+  return {
+    edited: !!tab && unwritten(tab),
+    layers: !!tab && unsaved(tab) && hasOwnLayers(useStore.getState().tabState(tab)?.layers ?? []),
+  };
+}
+
+/** What Aseprite was last told is at risk; empty when it has to be told (again). */
+let told = "";
+/** The edits there were when Aseprite last asked whether to save or discard them. */
+let askedAt: number | null = null;
+
+/** Tells Aseprite what closing its window would lose, so it can ask first. */
+function tellEdited() {
+  const risk = atRisk();
+  if (saved?.tabId && saved.tabId === spriteTab() && saved.written !== !risk.edited) {
+    saved.written = !risk.edited;
+    persist();
+  }
+  if (useBridge.getState().status !== "connected") return;
+  const now = JSON.stringify(risk);
+  if (now !== told && send({ t: "edited", ...risk })) told = now;
+}
+
+/** Its window in Aseprite was closed, with changes to write into the sprite first. It asks to close once they are. */
+async function exportForAseprite(id: string) {
+  const tab = spriteTab();
+  if (tab && useStore.getState().activeTab !== tab) useStore.getState().switchTab(tab);
+  if (!(await exportSprite(id))) send({ t: "unsent", id });
+}
+
+/**
+ * Its window in Aseprite was closed: the link ends, and the sprite's tab closes, with the whole
+ * window when nothing else is open in it. `discard`: the changes there were when Aseprite asked
+ * about them go. Anything else that would be lost keeps it all open, and Aseprite asks about that.
+ */
+async function closeFromAseprite(discard: boolean) {
+  const tab = spriteTab();
+  const risk = atRisk();
+  if ((risk.edited || risk.layers) && !(discard && askedAt === editsNow())) return void send({ t: "kept" });
+  send({ t: "closed" });
+  disconnect("Its window in Aseprite was closed.");
+  saved = null;
+  channel = null;
+  cels = new Map();
+  try {
+    sessionStorage.removeItem(STORE_KEY);
+  } catch {
+    /* private mode: it wasn't kept */
+  }
+  useBridge.setState({ active: false, status: "connecting", tabId: null, spriteName: "", error: null, outdated: null });
+  if (tab) markSaved(tab); // nothing left to ask about as it closes
+  const s = useStore.getState();
+  const others = waiting.length > 0 || s.tabs.some((t) => t.id !== tab && s.tabState(t.id)?.image);
+  // The desktop app's window lets go of its tabs as it closes (App.tsx).
+  if (DESKTOP && !others) return window.close();
+  if (tab) {
+    s.closeTab(tab);
+    await deleteTab(tab); // before the page goes
+  }
+  // Some browsers only close a tab a page opened: it's left on the start page.
+  if (!others) window.close();
 }
 
 async function takeLink(hash: URLSearchParams) {
@@ -306,7 +399,7 @@ async function takeLink(hash: URLSearchParams) {
     resuming = !!tabId && kept !== saved;
     if (!tabId) cels = new Map();
     else if (resuming) cels = new Map(kept!.cels);
-    saved = { ...link, tabId, spriteName: tabId ? kept!.spriteName : "", cels: [], extension: kept?.extension, fxLayers: kept?.fxLayers, layerMix: kept?.layerMix };
+    saved = { ...link, tabId, spriteName: tabId ? kept!.spriteName : "", cels: [], extension: kept?.extension, fxLayers: kept?.fxLayers, layerMix: kept?.layerMix, written: kept?.written };
     if (resuming) useBridge.setState({ outdated: outdatedExtension(saved.extension, __EXTENSION_VERSION__) });
     persist();
   } else {
@@ -343,6 +436,8 @@ async function takeLink(hash: URLSearchParams) {
     }
     else saved.tabId = null;
   }
+  // After a reload its edits count from the start again: whether the sprite has them was kept with the link.
+  if (saved.tabId && useSaved.getState().written[saved.tabId] === undefined) markWritten(saved.tabId, saved.written ? undefined : -1);
   // A session this window takes up again opens on its own tab.
   if (resuming && saved.tabId && useStore.getState().activeTab !== saved.tabId) useStore.getState().switchTab(saved.tabId);
   useBridge.setState({ active: true, tabId: saved.tabId, spriteName: saved.spriteName });
@@ -398,6 +493,7 @@ function onRelay(text: string) {
   if (msg.aseprite) {
     if (!counted) count("aseprite");
     counted = true;
+    told = "";
     useBridge.setState({ status: "connected" });
     // Ask for the sprite unless this tab has it already.
     send({ t: "hello", needSprite: !useBridge.getState().tabId });
@@ -437,7 +533,9 @@ async function onPacket(packet: Uint8Array) {
   else if (header.t === "applied" && (header.id === undefined || header.id === pendingExportId)) {
     pendingExport?.(header.ok === true, typeof header.message === "string" ? header.message : undefined);
     pendingExport = null;
-  }
+  } else if (header.t === "asking") askedAt = editsNow();
+  else if (header.t === "export" && typeof header.id === "string") await exportForAseprite(header.id);
+  else if (header.t === "close") await closeFromAseprite(header.discard === true);
 }
 
 async function receiveSprite(head: SpriteHeader, blobs: Uint8Array[]) {
@@ -459,11 +557,12 @@ async function receiveSprite(head: SpriteHeader, blobs: Uint8Array[]) {
   if (tabId && st.tabs.some((t) => t.id === tabId)) {
     if (st.activeTab !== tabId) st.switchTab(tabId);
   } else if (st.image) st.newTab();
-  const wasUnsaved = !!live && unsaved(tabId!);
+  const wasUnsaved = !!live && unsaved(tabId!), wasUnwritten = !!live && unwritten(tabId!);
   useStore.getState().replaceDoc(doc);
   saved.tabId = useStore.getState().activeTab;
   // As it is in Aseprite: nothing to save, unless edits here weren't written back yet.
   if (!wasUnsaved) markSaved(saved.tabId);
+  if (!wasUnwritten) markWritten(saved.tabId);
   saved.spriteName = doc.imageName;
   persist();
   useBridge.setState({ tabId: saved.tabId, spriteName: doc.imageName, error: null, outdated });
@@ -478,16 +577,19 @@ async function receiveSprite(head: SpriteHeader, blobs: Uint8Array[]) {
 }
 
 /** Send the animation of the sprite's tab back into the Aseprite file. */
-export async function exportToAseprite(): Promise<void> {
+export const exportToAseprite = async () => void (await exportSprite(crypto.randomUUID()));
+
+/** False if nothing was sent. */
+async function exportSprite(id: string): Promise<boolean> {
   const b = useBridge.getState();
   const s = useStore.getState();
-  if (b.busy || !b.tabId || s.activeTab !== b.tabId || !s.image) return;
+  if (b.busy || !b.tabId || s.activeTab !== b.tabId || !s.image) return false;
   if (b.status !== "connected") {
     s.fail("Aseprite isn't connected. Keep its Pixel Shader window open, or run the command there again.");
-    return;
+    return false;
   }
   useBridge.setState({ busy: true });
-  let timer = 0;
+  let timer = 0, sent = false;
   try {
     const at = useSaved.getState().edits[s.activeTab] ?? 0;
     const { header, blobs } = docToResult(s, s.labelsVersion, cels, { fxLayers: saved?.fxLayers === true, layerMix: saved?.layerMix === true });
@@ -503,17 +605,24 @@ export async function exportToAseprite(): Promise<void> {
         }
       }, 180_000);
     });
-    pendingExportId = crypto.randomUUID();
-    if (!send({ ...header, id: pendingExportId }, blobs)) {
+    pendingExportId = id;
+    sent = send({ ...header, id }, blobs);
+    if (!sent) {
       pendingExport?.(false, "Aseprite isn't connected.");
       pendingExport = null;
     }
     const r = await done;
     if (r.ok) {
       useBridge.setState({ sentAt: Date.now() });
-      markSaved(s.activeTab, at);
+      markWritten(s.activeTab, at);
       count("export", "to-aseprite");
-      useStore.getState().notify(r.message ?? "Added to the Aseprite file");
+      const added = r.message ?? "Added to the Aseprite file";
+      if (hasOwnLayers(s.layers)) {
+        useStore.getState().notify(`${added}. The layers you added here aren't in the sprite: save a project to keep them`);
+      } else {
+        markSaved(s.activeTab, at);
+        useStore.getState().notify(added);
+      }
     } else useStore.getState().fail(`Not added: ${r.message ?? "something went wrong in Aseprite"}`);
   } catch (err) {
     useStore.getState().fail(`Couldn't export: ${(err as Error).message}`);
@@ -521,4 +630,5 @@ export async function exportToAseprite(): Promise<void> {
     window.clearTimeout(timer);
     useBridge.setState({ busy: false });
   }
+  return sent;
 }

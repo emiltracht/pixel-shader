@@ -43,6 +43,12 @@ The tools, with the web app's shortcuts:
    otherwise your browser. A small Pixel Shader
    window stays open in Aseprite while you work.
 2. Animate, then click **Export to Aseprite**.
+3. Close the small window when you're done: the sprite closes in the app too,
+   with the app's window (or browser tab) when nothing else is open in it. If
+   the sprite doesn't have your latest changes yet, Aseprite asks first: *Save
+   to Sprite*, *Discard Changes* or *Cancel*. Layers you added in the app can't
+   go into the sprite: save a project there to keep them. (Some browsers don't let a page
+   close its own tab; it's left on the start page.)
 
 The file then holds:
 
