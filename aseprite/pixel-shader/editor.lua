@@ -259,6 +259,7 @@ return function(M)
         found = info and view and view.info and view.info.id == info.id and view.found or "", searched = info == nil,
       }
       rev = rev + 1
+      if canvas then canvas.looked() end
     end
     -- Settings with keys, as they are at the frame shown.
     local function follow()
@@ -1200,6 +1201,7 @@ return function(M)
       elseif ev.code == "Escape" then
         -- Drops what's being drawn, then the tool, then what's selected; after that it closes the window.
         if canvas.cancel() then paint()
+        elseif canvas.tool == "picker" then canvas.endPick()
         elseif canvas.tool ~= "select" then canvas.setTool("select")
         elseif z then select(nil)
         else used = false end
@@ -1259,7 +1261,7 @@ return function(M)
       api = api, rt = rt, S = S, prefs = prefs, change = change, wake = wake, say = say, repaint = paint,
       setLayer = setLayer, select = select,
       view = function() return view end, at = function() return at end, rev = function() return rev end, artRev = function() return artRev end,
-      mouse = function() return mouse end,
+      mouse = function() return mouse end, solo = function() return solo and view.info ~= nil end,
     }
     look()
 

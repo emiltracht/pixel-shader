@@ -7,15 +7,13 @@ import { setLightScene } from "./engine/precip";
 import type { PixelImage, Stamp, Zone } from "./engine/types";
 import { frameCount } from "./engine/types";
 import {
-  clipTo, drawFrame, drawOver, flattenStill, hasSnow, insideAt, lift as liftPixel, sceneOf, sceneSockets as socketsFor, stackLayers, stillKey,
-  type FrameLayer, type FrameScene,
+  clipTo, drawFrame, drawParts, flattenStill, hasSnow, insideAt, lift as liftPixel, sceneOf, sceneSockets as socketsFor, stackLayers, stillKey,
+  type FrameLayer, type LayerPart, type FrameScene,
 } from "./composite";
-import { composite } from "./engine/blend";
 import type { FromRender, SnapshotDesc, ToRender } from "./renderWorker";
 import { fxOf } from "./fx";
 import { hasMotion, indexLayers, isGroup, isShown, mergedParent, opacityOf, type LayerIndex } from "./layers";
 import { pickStamp } from "./engine/stars";
-import { celAt } from "./artFrames";
 import { effectOnly, isOverlay, type Doc, type LayerData, type LayerInfo } from "./store";
 
 /**
@@ -184,11 +182,22 @@ const EMPTY = new Map<number, CompiledZone>();
 /** Compiled zones of the active layer, as they're drawn. */
 export function compiledZones(doc: Doc, labelsVersion: number, sync = false): Map<number, CompiledZone> {
   if (!doc.image) return EMPTY;
+  const split = activeSplit(doc, labelsVersion, sync);
+  return split ? new Map([...split.own, ...split.over[0].compiled]) : compiledFor(doc as LayerLike, labelsVersion, sync);
+}
+
+/** The picture a zone of the active layer works on, what it's compiled from: the layer's, or what's below an empty one. */
+export function pictureOf(doc: Doc, labelsVersion: number, id: number): PixelImage | null {
+  const split = doc.image && activeSplit(doc, labelsVersion);
+  return split && [...split.reads].some((z) => z.id === id) ? split.over[0].image : doc.image;
+}
+
+function activeSplit(doc: Doc, labelsVersion: number, sync = false) {
   const layer = doc as LayerLike;
   const info = readsBelow(layer) && doc.layers.find((l) => l.id === doc.activeLayer);
-  const l: StackLayer | false | undefined = info && { info, data: layer, version: labelsVersion, active: true, cels: doc.art?.cels[info.id], ...(info.merged ? { inside: [] } : {}) };
-  const split = l && splitOver(l, frameLayers(belowOf(doc, labelsVersion, l.info), { sync, original: true }), sync);
-  return split ? new Map([...split.own, ...split.over]) : compiledFor(layer, labelsVersion, sync);
+  if (!info) return null;
+  const l: StackLayer = { info, data: layer, version: labelsVersion, active: true, cels: doc.art?.cels[info.id], ...(info.merged ? { inside: [] } : {}) };
+  return splitOver(l, frameLayers(belowOf(doc, labelsVersion, info), { sync, original: true }), sync);
 }
 
 /**
@@ -206,27 +215,45 @@ function isEmpty(image: PixelImage) {
   return e;
 }
 
-/** Still pictures of what's below an empty layer, the latest few, so what's compiled from one holds. */
-let stills: { key: string; still: PixelImage }[] = [];
+/**
+ * Still pictures of what's below each empty layer, so what's compiled from
+ * them holds as long as the layer does: per layer, those of the last couple
+ * of things that were below it.
+ */
+const stills = new WeakMap<PixelImage, Map<string, { key: string; still: PixelImage }[][]>>();
+const STILLS_KEPT = 2;
+
+/** The still pictures of `art` for the empty layer `l`: one, or one per frame of art animated by hand. */
+function stillsBelow(l: StackLayer, art: FrameLayer[]) {
+  const { image } = l.data, { w, h } = image;
+  const passes = art.reduce((n, b) => Math.max(n, b.cels?.length ?? 1), 1);
+  const at = (f: number) => art.map((b) => (b.cels ? { ...b, ...b.cels[f % b.cels.length] } : b));
+  let mine = stills.get(image);
+  if (!mine) stills.set(image, (mine = new Map()));
+  const kept = mine.get(l.info.id) ?? [];
+  const all = kept.flat();
+  const list: { key: string; still: PixelImage }[] = [];
+  for (let f = 0; f < passes; f++) {
+    const shown = at(f), key = stillKey(shown);
+    list.push(list.find((s) => s.key === key) ?? all.find((s) => s.key === key) ?? { key, still: { w, h, data: flattenStill(shown, w * h) } });
+  }
+  const same = (k: { still: PixelImage }[]) => k.length === list.length && k.every((s, i) => s.still === list[i].still);
+  mine.set(l.info.id, [list, ...kept.filter((k) => !same(k))].slice(0, STILLS_KEPT));
+  return list.map((s) => s.still);
+}
 
 /** An empty layer's zones, compiled: the effects that work on the picture `below` from its still, the rest on their own. Null when it's no such layer. */
 function splitOver(l: StackLayer, below: FrameLayer[], sync?: boolean) {
-  if (l.cels || l.inside || (l.info.blend ?? "normal") !== "normal" || !readsBelow(l.data)) return null;
-  const art = below.filter((b) => !b.over && !isEmpty(b.image));
+  if (l.cels || l.inside || !readsBelow(l.data)) return null;
+  const art = below.filter((b) => !isEmpty(b.image) || b.cels?.some((c) => !isEmpty(c.image)));
   if (!art.length) return null;
-  const { w, h } = l.data.image;
-  const key = `${l.info.id}|${w}x${h}|${stillKey(art)}`;
-  let still = stills.find((s) => s.key === key)?.still;
-  if (!still || stills[0].still !== still) {
-    still ??= { w, h, data: flattenStill(art, w * h) };
-    stills = [{ key, still }, ...stills.filter((s) => s.key !== key)].slice(0, 12);
-  }
   const { zones } = l.data;
   // An effect clipped to another goes with it.
   const reads = new Set(zones.filter((z, i) => readsIt(clipBase(zones, i) ?? z)));
+  const reading = zones.filter((z) => reads.has(z));
   return {
-    still, reads,
-    over: compiledFor({ ...l.data, image: still, zones: zones.filter((z) => reads.has(z)) }, l.version, sync),
+    reads,
+    over: stillsBelow(l, art).map((image) => ({ imageKey: cacheFor(image).id, image, compiled: compiledFor({ ...l.data, image, zones: reading }, l.version, sync) })),
     own: compiledFor({ ...l.data, zones: zones.filter((z) => !reads.has(z)) }, l.version, sync),
   };
 }
@@ -581,18 +608,28 @@ function snapshotOf(doc: Doc, labelsVersion: number, opts: CompositeOptions): Sn
     return id;
   };
   type LayerDesc = SnapshotDesc["layers"][number];
+  const celOf = (c: Pick<FrameLayer, "imageKey" | "image" | "compiled">) => ({
+    imageKey: c.imageKey, image: add(c.image), compiled: [...c.compiled].map(([id, z]) => [id, add(z)] as [number, number]),
+  });
   const descOf = (l: FrameLayer): LayerDesc => ({
     imageKey: l.imageKey, image: add(l.image), zones: add(l.zones),
     compiled: [...l.compiled].map(([id, c]) => [id, add(c)]),
-    opacity: l.opacity, blend: l.blend, snow: l.snow, ...(l.over ? { over: true } : {}),
-    ...(l.cels ? { cels: l.cels.map((c) => ({ imageKey: c.imageKey, image: add(c.image), compiled: [...c.compiled].map(([id, z]) => [id, add(z)] as [number, number]) })) } : {}),
+    opacity: l.opacity, blend: l.blend, snow: l.snow,
+    ...(l.cels ? { cels: l.cels.map(celOf) } : {}),
+    ...(l.parts ? {
+      parts: l.parts.map((p) => ({ ...celOf(p), zones: add(p.zones), over: p.over, ...(p.cels ? { cels: p.cels.map(celOf) } : {}) })),
+    } : {}),
     ...(l.inside ? { inside: l.inside.map(descOf) } : {}),
   });
   const desc: SnapshotDesc = { layers: layers.map(descOf), scene: add(scene), original: !!opts.original };
   const id = nextItem++;
   values.set(id, desc);
   const every = (ls: LayerDesc[]): LayerDesc[] => ls.flatMap((l) => [l, ...every(l.inside ?? [])]);
-  const batches = every(desc.layers).map((l) => [l.image, l.zones, ...l.compiled.map(([, c]) => c), ...(l.cels ?? []).flatMap((c) => [c.image, ...c.compiled.map(([, z]) => z)])]);
+  const itemsOf = (c: { image: number; compiled: [number, number][] }) => [c.image, ...c.compiled.map(([, z]) => z)];
+  const batches = every(desc.layers).flatMap((l) => [
+    [l.zones, ...itemsOf(l), ...(l.cels ?? []).flatMap(itemsOf)],
+    ...(l.parts ?? []).map((p) => [p.zones, ...itemsOf(p), ...(p.cels ?? []).flatMap(itemsOf)]),
+  ]);
   batches.push([desc.scene, id]);
   return { id, desc, ids: [...values.keys()], values, batches, image: doc.image! };
 }
@@ -855,24 +892,45 @@ export function renderComposite(doc: Doc, labelsVersion: number, ph: number, out
 }
 
 /** The picture on a frame without the effects drawn over it: what colours are picked from, on any layer. */
-export function artFrame(doc: Doc, labelsVersion: number, frame: number, sync = false): PixelImage {
+export function artFrame(doc: Doc, labelsVersion: number, frame: number, opts: CompositeOptions = {}): PixelImage {
   const { w, h } = doc.image!;
   const data = new Uint32Array(w * h);
-  // Hidden, not left out: what's compiled for them stays.
-  const bare = (zones: Zone[]) => zones.map((z) => (isOverlay(z.behaviour) ? { ...z, visible: false } : z));
-  const others: Doc["others"] = {};
-  for (const [id, d] of Object.entries(doc.others)) others[id] = { ...d, zones: bare(d.zones) };
-  renderComposite({ ...doc, zones: bare(doc.zones), others }, labelsVersion, frame / frameCount(doc.settings), data, { sync });
+  renderComposite(bare(doc), labelsVersion, frame / frameCount(doc.settings), data, { ...opts, original: opts.original || !artMoves(doc) });
   return { w, h, data };
 }
 
-/** A small shape at (x, y) in the art: on the topmost layer with something there, or else in the picture as a whole. */
-export function shapeAt(doc: Doc, labelsVersion: number, x: number, y: number, frame: number, sync = false): Stamp | null {
+/** The document with the effects drawn over its art hidden (not left out: what's compiled for them stays). */
+function bare(doc: Doc): Doc {
+  const hide = (zones: Zone[]) => zones.map((z) => (isOverlay(z.behaviour) ? { ...z, visible: false } : z));
+  const others: Doc["others"] = {};
+  for (const [id, d] of Object.entries(doc.others)) others[id] = { ...d, zones: hide(d.zones) };
+  return { ...doc, zones: hide(doc.zones), others };
+}
+
+/** Whether the art under the effects differs from frame to frame. */
+export const artMoves = (doc: Doc) =>
+  !!doc.art || [doc.zones, ...Object.values(doc.others).map((d) => d.zones)].some((zones) => zones.some((z) => z.visible && !isOverlay(z.behaviour)));
+
+/** A small shape at (x, y) in the art as it shows on a frame: on the topmost layer with something there, or else in the picture as a whole. */
+export function shapeAt(doc: Doc, labelsVersion: number, x: number, y: number, frame: number, opts: CompositeOptions = {}): Stamp | null {
   const { w, h } = doc.image!;
   if (x < 0 || y < 0 || x >= w || y >= h) return null;
-  const pictures = allLayers(layerStack(doc, labelsVersion)).map((l) => celAt(doc.art, l.info.id, l.data.image, frame));
-  const top = pictures.findLast((p) => p.data[y * w + x] >>> 24 > 0);
-  return (top && pickStamp(top, x, y)) || pickStamp(artFrame(doc, labelsVersion, frame, sync), x, y);
+  const still = opts.original || !artMoves(doc);
+  const scene = frameScene(doc.settings), ph = frame / frameCount(doc.settings), one = new Uint32Array(w * h);
+  /** The topmost layer's picture with something there. */
+  const topOf = (stack: StackLayer[]): PixelImage | null => {
+    for (const l of [...stack].reverse()) {
+      if (opacityOf(l.info) === 0) continue;
+      // What's in a group is seen as it is, unless the group moves it.
+      const own = l.inside && (still || !l.data.zones.some((z) => z.visible && !isOverlay(z.behaviour))) ? topOf(l.inside) : null;
+      if (own) return own;
+      drawFrame([{ ...frameLayer(l, [], { ...opts, original: still }), opacity: 255, blend: "normal" }], scene, ph, one, still);
+      if (one[y * w + x] >>> 24) return { w, h, data: one };
+    }
+    return null;
+  };
+  const top = topOf(layerStack(bare(doc), labelsVersion));
+  return (top && pickStamp(top, x, y)) || pickStamp(artFrame(doc, labelsVersion, frame, opts), x, y);
 }
 
 /** What a frame needs from the scene settings. */
@@ -886,12 +944,12 @@ function frameScene(settings: Doc["settings"]): FrameScene {
 /** The stack, ready to draw: each layer's zones (soloing keeps a few) and their compiles. */
 function frameLayers(stack: StackLayer[], opts: CompositeOptions): FrameLayer[] {
   const out: FrameLayer[] = [];
-  for (const l of stack) out.push(...frameLayer(l, out, opts));
+  for (const l of stack) out.push(frameLayer(l, out, opts));
   return out;
 }
 
-/** One layer, ready to draw on the ones `below`: in parts, where some of an empty one's effects work on what's below it and some don't. */
-function frameLayer(l: StackLayer, below: FrameLayer[], opts: CompositeOptions): FrameLayer[] {
+/** One layer, ready to draw on the ones `below`: an empty one whose effects work on those, in parts. */
+function frameLayer(l: StackLayer, below: FrameLayer[], opts: CompositeOptions): FrameLayer {
     let zones: Zone[] = [];
     let compiled = EMPTY;
     const split = opts.original ? null : splitOver(l, below, opts.sync);
@@ -914,20 +972,24 @@ function frameLayer(l: StackLayer, below: FrameLayer[], opts: CompositeOptions):
       ...(cels ? { cels } : {}),
       ...(l.inside ? { inside: frameLayers(l.inside, opts) } : {}),
     };
-    if (!split) return [layer];
+    if (!split) return layer;
     // Its zones in order, each run of a kind drawn together.
-    const parts: FrameLayer[] = [];
+    const parts: LayerPart[] = [];
     let run: Zone[] = [];
     zones.forEach((z, i) => {
       run.push(z);
       const over = split.reads.has(z);
       if (i + 1 < zones.length && split.reads.has(zones[i + 1]) === over) return;
+      if (!run.some((r) => r.visible)) {
+        run = [];
+        return;
+      }
       parts.push(over
-        ? { ...layer, zones: run, imageKey: cacheFor(split.still).id, image: split.still, compiled: split.over, over: true }
-        : { ...layer, zones: run });
+        ? { ...split.over[0], zones: run, over, ...(split.over.length > 1 ? { cels: split.over } : {}) }
+        : { imageKey: layer.imageKey, image: layer.image, compiled, zones: run, over });
       run = [];
     });
-    return parts;
+    return { ...layer, parts };
 }
 
 const snowy = (l: StackLayer): boolean => hasSnow(l.data.zones) || !!l.inside?.some(snowy);
@@ -1067,24 +1129,15 @@ function layerFrames(d: LayerLike, version: number, settings: Doc["settings"], l
   if (place && !cels && !inside && place.below.length && readsBelow(d)) {
     const scene = frameScene(settings);
     const below = frameLayers(place.below, { sync: true });
-    const parts = frameLayer({ info: place.info, data: d, version, active: false }, below, { sync: true });
-    if (parts.some((p) => p.over)) {
+    const { parts } = frameLayer({ info: place.info, data: d, version, active: false }, below, { sync: true });
+    if (parts?.length) {
       const art: Uint32Array[] = [], fx: Uint32Array[] = [];
-      const under = new Uint32Array(w * h), one = new Uint32Array(w * h);
-      // Its own opacity stays the layer's.
-      const own = parts.map((p) => ({ ...p, opacity: 255 }));
+      const under = new Uint32Array(w * h), shared = each ? new Uint32Array(w * h) : null;
       for (let f = 0; f < n; f++) {
-        const drawn = new Uint32Array(w * h);
+        // (Its opacity and blend stay the layer's.)
+        const drawn = shared ?? new Uint32Array(w * h);
         stackLayers(below, scene, f / n, under, false);
-        for (const p of own) {
-          if (p.over) drawOver(p, scene, f / n, under, null, one);
-          else renderFrame(p.image, p.zones, p.compiled, f / n, one, settings.loopSeconds);
-          for (let i = 0; i < one.length; i++) {
-            if (one[i] >>> 24 === 0) continue;
-            drawn[i] = composite(drawn[i], one[i], "normal");
-            under[i] = composite(under[i], one[i], "normal");
-          }
-        }
+        drawParts(parts, scene, f / n, under, null, drawn);
         const a = lift ? d.image.data : drawn, o = lift ? drawn : null;
         if (each) each(f, a, o);
         else {

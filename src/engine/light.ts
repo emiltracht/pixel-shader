@@ -366,7 +366,7 @@ function relightField(img: PixelImage, z: Zone, ph: number, lag: Float32Array | 
   const hard = P("edge") === 1;
   return {
     // A picked colour lights the scene even with nothing stepping.
-    on: range > 0 || P("tint") === 1,
+    on: range > 0 || (P("tint") === 1 && P("tintAlone") === 1),
     get level() { return level; },
     get glow() { return glow; },
     /** Sets level and glow for pixel p. `facing` turns the pixel's own facing toward a direction (`face` first); null = flat, facing the viewer. */
@@ -446,16 +446,19 @@ export function renderRelightClipped(
   img: PixelImage,
   lamps: {
     z: Zone; lit: Lit; lag: Float32Array | null; ph: number; keep?: ((p: number) => number) | null;
-    /** The zone's own Opacity and Blend: what a pixel ends up as, from what it was and what the lamp made it. */
+    /** The zone's own Blend: what a pixel ends up as, from what it was and what the lamp made it. */
     mix?: ((was: number, now: number, p: number) => number) | null;
+    /** Its Opacity, 0..1: how much of the lamp there is. */
+    share?: number;
   }[],
   drawn: Int32Array, out: Uint32Array,
 ) {
   const on = lamps
-    .map((l) => ({ field: relightField(img, l.z, l.ph, l.lag), sh: shader(img, l.z, l.lit, out, true), keep: l.keep, mix: l.mix }))
-    .filter((l) => l.field.on);
+    .map((l) => ({ field: relightField(img, l.z, l.ph, l.lag), sh: shader(img, l.z, l.lit, out, true), keep: l.keep, mix: l.mix, share: l.share ?? 1 }))
+    .filter((l) => l.field.on && l.share > 0);
   if (on.length === 0) return;
   const steps = on.some((l) => l.keep) ? FADE_STEPS : 1;
+  if (on.some((l) => l.share < 1)) return fadedLamps(on, steps, drawn, out);
   const winners: (typeof on[number] | undefined)[] = Array(steps);
   for (const p of drawn) {
     const original = out[p], alpha = A(original);
@@ -492,6 +495,52 @@ export function renderRelightClipped(
       g += (colour >>> 8) & 255;
       b += (colour >>> 16) & 255;
     }
+    out[p] = pack(Math.round(r / steps), Math.round(g / steps), Math.round(b / steps), alpha);
+  }
+}
+
+/**
+ * The same with lamps that are only partly there (their Opacity): the
+ * brightest takes its share of a pixel, the next brightest its share of what
+ * that leaves, and so on.
+ */
+function fadedLamps(
+  on: {
+    field: ReturnType<typeof relightField>; sh: ReturnType<typeof shader>; share: number;
+    keep?: ((p: number) => number) | null; mix?: ((was: number, now: number, p: number) => number) | null;
+  }[],
+  steps: number, drawn: Int32Array, out: Uint32Array,
+) {
+  for (const p of drawn) {
+    const original = out[p], alpha = A(original);
+    if (alpha === 0) continue;
+    const here = on.map((l) => {
+      const n = l.keep ? Math.round(l.keep(p) * steps) : steps;
+      if (n > 0) l.field.at(p, null);
+      return { l, n, level: l.field.level, glow: l.field.glow };
+    }).filter((h) => h.n > 0).sort((a, b) => b.level - a.level);
+    if (!here.length) continue;
+    // What's left for the lamps after it, in each fade step.
+    const left: number[] = Array(steps).fill(1);
+    let rest = steps, r = 0, g = 0, b = 0;
+    const add = (c: number, k: number) => {
+      r += (c & 255) * k;
+      g += ((c >>> 8) & 255) * k;
+      b += ((c >>> 16) & 255) * k;
+    };
+    for (const { l, n, level, glow } of here) {
+      let k = 0;
+      for (let i = 0; i < n; i++) {
+        k += left[i] * l.share;
+        left[i] *= 1 - l.share;
+      }
+      if (k <= 0) continue;
+      out[p] = original;
+      l.sh.apply(p, level, glow);
+      add(l.mix ? l.mix(original, out[p], p) : out[p], k);
+      rest -= k;
+    }
+    add(original, Math.max(0, rest));
     out[p] = pack(Math.round(r / steps), Math.round(g / steps), Math.round(b / steps), alpha);
   }
 }

@@ -363,10 +363,10 @@ function precipParams(kind: "rain" | "snow"): ParamDef[] {
       ? [
           { id: "splashes", label: "Splashes", min: 0, max: 1, step: 0.01, default: 0.5, format: "pct", showIf: lands,
             hint: "Share of drops that splash; the rest vanish into the ground. On painted ground, drops further back land higher up it, as if further away." } satisfies ParamDef,
-          { id: "splashStyle", label: "Splash shape", min: 0, max: 2, step: 1, default: 0, kind: "select", showIf: lands,
+          { id: "splashStyle", label: "Splash shape", min: 0, max: 2, step: 1, default: 0, kind: "select", showIf: [...lands, { param: "splashes", above: 0 }],
             options: [{ value: 0, label: "Specks" }, { value: 1, label: "Crown" }, { value: 2, label: "Ring" }],
             hint: "Specks: two drops jump up to the sides. Crown: a little burst of them, the middle one highest. Ring: a flat ring spreads, as on a puddle." } satisfies ParamDef,
-          { id: "splashSize", label: "Splash size", min: 1, max: 4, step: 1, default: 1, format: "num", showIf: lands,
+          { id: "splashSize", label: "Splash size", min: 1, max: 4, step: 1, default: 1, format: "num", showIf: [...lands, { param: "splashes", above: 0 }],
             hint: "How far a splash spreads." } satisfies ParamDef,
           { id: "sheets", label: "Sheets", min: 0, max: 1, step: 0.01, default: 0.35, format: "pct", showIf: scatter, advanced: true,
             hint: "Rain comes in curtains: heavier and lighter bands drift across with the wind. 0 = even everywhere." } satisfies ParamDef,
@@ -2279,6 +2279,18 @@ const beneath: ParamDef = {
 /** Shimmer and Palette cycle change the art's own pixels: they need some on their layer. */
 export const readsBelow = (id: BehaviourId) => EFFECTS.has(id) && id !== "shimmer" && id !== "cycle";
 
+/** How a mode plays now (On), or as zones from before that keep playing (Off; see ADDED_PARAMS in persist.ts). */
+const nowOn = (id: string, label: string, hint: string): ParamDef => ({
+  id, label, min: 0, max: 1, step: 1, default: 1, kind: "select", advanced: true, retired: true,
+  options: [{ value: 1, label: "On" }, { value: 0, label: "Off" }], hint,
+});
+const tintAlone = nowOn("tintAlone", "Tint alone", "Whether a picked colour lights the scene while Darkness and Brighten are both 0.");
+const NOW_ON: Partial<Record<BehaviourId, ParamDef>> = {
+  relight: tintAlone, emit: tintAlone, wander: tintAlone,
+  smoke: nowOn("clearSky", "See-through", "Over nothing, a picked colour fades by being see-through."),
+  stars: nowOn("faintTwinkle", "Faint twinkle", "At a low Twinkle, a few of the stars still dim."),
+};
+
 /** What each setting is about, where it means the same in every mode. */
 const GROUP: Record<ParamGroup, string[]> = {
   what: ["source", "sensitivity", "maxSize", "whole", "clip", "where", "highlights", "count", "depth", "layers", "spacing", "style", "place", "srcX", "srcY",
@@ -2322,7 +2334,7 @@ function groupHere(def: BehaviourDef, p: ParamDef): ParamGroup {
 
 export const BEHAVIOURS: BehaviourDef[] = DEFS.map((def) => ({
   ...def,
-  params: [...def.params, ...(readsBelow(def.id) ? [beneath] : [])].map((p) => ({ ...p, group: groupHere(def, p) })),
+  params: [...def.params, ...(NOW_ON[def.id] ? [NOW_ON[def.id]!] : []), ...(readsBelow(def.id) ? [beneath] : [])].map((p) => ({ ...p, group: groupHere(def, p) })),
 }));
 
 const BY_ID = new Map(BEHAVIOURS.map((b) => [b.id, b]));

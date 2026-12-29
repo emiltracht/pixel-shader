@@ -8,8 +8,8 @@ import { smokeMouth } from "../engine/smoke";
 import { emitterSource } from "../engine/emitter";
 
 import { stateOf } from "../engine/modes";
-import { allLayers, artFrame, compiledZones, drawAhead, latestDrawn, layerStack, previewFrame, releaseFrames, renderComposite, shapeAt, useCompileTick, type LayerLike, type StackLayer } from "../runtime";
-import { edgeRuns, hsl, markHue, paintPieces, spotOf, spotShare } from "../overlay";
+import { allLayers, artFrame, artMoves, compiledZones, drawAhead, latestDrawn, layerStack, previewFrame, releaseFrames, renderComposite, shapeAt, useCompileTick, type LayerLike, type StackLayer } from "../runtime";
+import { edgeRuns, hsl, markHue, paintPieces, spotOf, spotPixel, spotShare } from "../overlay";
 import { brushOffsets, lassoIndices, magicWand, rectIndices, strokeIndices } from "../selection";
 import { objectAt } from "../smartSelect";
 import { aiAhead, aiAvailable, aiObjectAt, aiObjectLater, aiPrepare, aiReleaseSoon, useAi } from "../aiSelect";
@@ -89,19 +89,33 @@ function wandSelect(x: number, y: number, flipContiguous = false): number[] | nu
   return magicWand(image, x, y, s.wandTolerance, flipContiguous ? !s.wandContiguous : s.wandContiguous);
 }
 
-/** The picture colours are picked from, kept while the pointer moves over one frame of it. */
-let sampled: { from: unknown[]; art: Uint32Array | null; shown: Uint32Array | null } = { from: [], art: null, shown: null };
+/** The pictures colours are picked from, kept while the pointer moves over them and the picker is on. */
+let sampled: { from: unknown[]; art: { frame: number; data: Uint32Array } | null; shown: { frame: number; data: Uint32Array } | null } = { from: [], art: null, shown: null };
+const dropSampled = () => {
+  sampled = { from: [], art: null, shown: null };
+};
 /** The colour at (x, y) on any layer, as the art has it; where it's transparent, or with `shown`, as it shows. 0: none. */
 function colourUnder(x: number, y: number, shown: boolean): number {
   const s = useStore.getState();
   if (!s.image || x < 0 || y < 0 || x >= s.image.w || y >= s.image.h) return 0;
-  const from = [s.image, s.zones, s.layers, s.others, s.settings, s.art, s.labelsVersion, s.frame, useCompileTick.getState().tick];
+  // What the stage shows: the untouched art while comparing, the one zone soloed.
+  const opts = { original: s.compare, solo: s.solo !== null && s.zones.some((z) => z.id === s.solo) ? s.solo : null };
+  const from = [s.image, s.zones, s.layers, s.others, s.settings, s.art, s.labelsVersion, opts.original, opts.solo, useCompileTick.getState().tick];
   if (!from.every((v, i) => v === sampled.from[i])) sampled = { from, art: null, shown: null };
   const i = y * s.image.w + x;
-  const c = shown ? 0 : (sampled.art ??= artFrame(s, s.labelsVersion, s.frame).data)[i];
-  if (c >>> 24) return c;
-  if (!sampled.shown) renderComposite(s, s.labelsVersion, s.frame / frameCount(s.settings), (sampled.shown = new Uint32Array(s.image.w * s.image.h)));
-  return sampled.shown[i] >>> 24 ? sampled.shown[i] : 0;
+  if (!shown) {
+    // Art that stands still is the same picture on every frame.
+    const frame = opts.original || !artMoves(s) ? -1 : s.frame;
+    if (sampled.art?.frame !== frame) sampled.art = { frame, data: artFrame(s, s.labelsVersion, s.frame, opts).data };
+    const c = sampled.art!.data[i];
+    if (c >>> 24) return c;
+  }
+  if (sampled.shown?.frame !== s.frame) {
+    const data = sampled.shown?.data ?? new Uint32Array(s.image.w * s.image.h);
+    previewFrame(s, s.labelsVersion, s.frame, frameCount(s.settings), data, opts);
+    sampled.shown = { frame: s.frame, data };
+  }
+  return sampled.shown!.data[i] >>> 24 ? sampled.shown!.data[i] : 0;
 }
 
 const MAC = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
@@ -268,6 +282,10 @@ export function Stage() {
   }, [image]);
 
   useEffect(() => releaseFrames, []);
+  // Nothing holds on to the pictures (of a tab since closed, say) once picking is over.
+  useEffect(() => {
+    if (tool === "picker") return dropSampled;
+  }, [tool, image]);
 
   // ---- overlay: masks and pieces -------------------------------------------
   const labelsTick = useStore((s) => s.labelsTick);
@@ -568,15 +586,15 @@ export function Stage() {
         const zone = s.zones.find((z) => z.id === s.pickingFor);
         if (!zone) return s.stopPick();
         if (s.pickMode === "stamp") {
-          const stamp = shapeAt(s, s.labelsVersion, x, y, s.frame);
+          const stamp = shapeAt(s, s.labelsVersion, x, y, s.frame, { original: s.compare, solo: s.solo });
           if (!stamp) return s.notify(`Click right on ${shapeSetting(zone)?.what ?? "a small shape"}: a small shape that stands out from what's around it`);
-          s.updateZone(zone.id, withShape(zone, stamp));
+          s.updateZone(zone.id, withShape(zone, stamp), null);
           s.notify(`Shape added (${stamp.w}×${stamp.h}). Pick more, or press V when done`);
           return;
         }
         const c = colourUnder(x, y, e.altKey);
         if (!c) return s.notify("Nothing there to pick a colour from");
-        s.updateZone(zone.id, withColour(zone, s.pickSlot, packedToHex(c)));
+        s.updateZone(zone.id, withColour(zone, s.pickSlot, packedToHex(c)), null);
         s.stopPick();
         return;
       }
@@ -1548,8 +1566,8 @@ function SpotGuide({ zoom }: { zoom: number }) {
   if (!spot) return null;
   const { x0, y0, x1, y1 } = spot.box;
   const at = zoneAt(zone, t), def = getBehaviour(zone.behaviour);
-  const hx = (x0 + param(at.params, def, spot.x) * (x1 - x0) + 0.5) * zoom;
-  const hy = (y0 + param(at.params, def, spot.y) * (y1 - y0) + 0.5) * zoom;
+  const hx = (spotPixel(param(at.params, def, spot.x), x0, x1) + 0.5) * zoom;
+  const hy = (spotPixel(param(at.params, def, spot.y), y0, y1) + 0.5) * zoom;
   const color = zoneColor(zone.id);
 
   const onMove = (e: React.PointerEvent) => {

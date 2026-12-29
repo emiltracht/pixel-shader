@@ -24,10 +24,11 @@ import { A, SPEED_REF, cycles, hexToPacked, luma, pack as P, rng } from "../src/
 import { waveField } from "../src/engine/wave";
 import { cloneFx, packFx } from "../src/fx";
 import { detectUpscale, encodedSize, upscale } from "../src/io";
-import { isGroup, layerMotion, matchArt } from "../src/layers";
+import { fade, isGroup, layerMotion, matchArt, opacityOf } from "../src/layers";
+import { spotPixel, spotShare } from "../src/overlay";
 import { ADDED_PARAMS, DEFAULT_CHANGES, DEFAULTS_REV, packedFx, rle, sanitize, sanitizeSettings, storedSettings, unpackedFx, unrle, upgradeOf } from "../src/persist";
 import { ALL_PRESETS } from "../src/presets";
-import { artFrame, belowOf, compiledFor, exportFrames, flatten, latestDrawn, layerStack, previewFrame, renderAllFrames, renderComposite, shapeAt } from "../src/runtime";
+import { artFrame, belowOf, compiledFor, compiledZones, exportFrames, flatten, latestDrawn, layerStack, previewFrame, renderAllFrames, renderComposite, shapeAt } from "../src/runtime";
 import { makeSampleDoc } from "../src/sample";
 import { lassoIndices } from "../src/selection";
 import { objectAt } from "../src/smartSelect";
@@ -1380,9 +1381,18 @@ block("old files: every default change has an upgrade", 12, [], () => {
   // A setting added since: a file from before it plays as it did, a file from now gets the new default.
   if (!ADDED_PARAMS.every((c) => {
     const def = getBehaviour(c.behaviour as BehaviourId);
-    return def.params.some((p) => p.id === c.param) && param(load(c.behaviour, {}, { defaults: c.since - 1 }), def, c.param) === c.old &&
+    return !!c.when || def.params.some((p) => p.id === c.param) && param(load(c.behaviour, {}, { defaults: c.since - 1 }), def, c.param) === c.old &&
       param(load(c.behaviour, {}, { defaults: DEFAULTS_REV }), def, c.param) === defaultParams(c.behaviour as BehaviourId)[c.param];
   })) bad.push("a setting added later changed the old look");
+  // One that only shows in some zones is only given to those.
+  const onlyThere: [string, string, Record<string, number>, Record<string, number>][] = [
+    ["relight", "tintAlone", { tint: 1 }, { tint: 0 }], ["emit", "tintAlone", { tint: 1 }, { tint: 0 }], ["wander", "tintAlone", { tint: 1 }, { tint: 0 }],
+    ["smoke", "clearSky", { colours: 3 }, { colours: 0 }], ["stars", "faintTwinkle", { source: 1, twinkle: 0.2 }, { source: 1, twinkle: 0.5 }],
+  ];
+  for (const [b, id, shows, not] of onlyThere) {
+    if (load(b, shows, { defaults: 8 })[id] !== 0 || load(b, not, { defaults: 8 })[id] !== undefined || load(b, shows, { defaults: DEFAULTS_REV })[id] === 0) bad.push(`${b}.${id}: an older zone doesn't keep its look`);
+  }
+  if (ADDED_PARAMS.some((c) => c.when && !onlyThere.some(([b, id]) => b === c.behaviour && id === c.param))) bad.push("a conditional ADDED_PARAMS entry has no check");
   // Old grass with a set Anchor or Tuft size keeps its tufts; untouched grass gets Each blade.
   const g = getBehaviour("grass"), grass = (params: Record<string, number>) => param(load("grass", params, { defaults: 4 }), g, "blades");
   if (grass({ anchor: 1 }) !== 0 || grass({ pieceSize: 12 }) !== 0 || grass({ pieceSize: 7 }) !== 2) bad.push("grass lost its saved Anchor or Tuft size");
@@ -1875,9 +1885,9 @@ block("colours, shapes and layers below", 900, ["colour", "beneath", "rain", "sn
     layers: [{ id: "sky", name: "Sky", visible: true }, { id: "hill", name: "Hill", visible: true }, { id: "fx", name: "FX", visible: true }] as Doc["layers"], activeLayer: "fx",
     others: Object.fromEntries([["sky", sky], ["hill", hill]].map(([id, img]) => [id, { image: img as PixelImage, labels: new Uint8Array(W * H), fx: {}, pieces: new Uint8Array(W * H), zones: [], selectedZoneId: null, version: 1 }])),
   } as Doc;
-  const rained = renderAllFrames(doc, 1)[3], picked = artFrame(doc, 1, 3, true).data;
+  const rained = renderAllFrames(doc, 1)[3], picked = artFrame(doc, 1, 3, { sync: true }).data;
   check("colours are picked from every layer, not from the effects", same(picked, flatten(doc)) && rained.includes(MAGENTA) && picked[20 * W + 28] === 0xff533eb1);
-  const moon = shapeAt(doc, 1, 12, 8, 0, true), z = doc.zones[0];
+  const moon = shapeAt(doc, 1, 12, 8, 0, { sync: true }), z = doc.zones[0];
   const shaped = moon && { ...z, ...withShape(z, moon) };
   check("shapes are picked from every layer", !!moon && moon.data.includes(0xff75cdff) && shaped!.params.shape === 3 && !colourSlots(shaped!).length && withoutShape(shaped!, 0).params.shape === 0);
 
@@ -1894,6 +1904,104 @@ block("colours, shapes and layers below", 900, ["colour", "beneath", "rain", "sn
     if (!art.every((a, f) => a.every((c, i) => (A(c) ? composite(plain[i], c, "normal") : plain[i]) === shown[f][i]))) off.push(`${b}: the export differs`);
   }
   check("effects on an empty layer read the layers below", !off.length, off.join(", "));
+
+  // Any stack of them: the export is what plays, faded once, inside the clip, whatever is below.
+  const data = (img: PixelImage, zones: Zone[] = []) => ({ image: img, labels: new Uint8Array(W * H), fx: Object.fromEntries(zones.map((z) => [z.id, all.slice()])), pieces: new Uint8Array(W * H), zones, selectedZoneId: null, version: 1 });
+  const stackOf = (layers: { image: PixelImage; zones?: Zone[]; info?: object; cels?: PixelImage[] }[], settings: object = {}): Doc => {
+    const last = layers.length - 1, ids = layers.map((_, i) => `l${i}`);
+    return {
+      ...doc, ...data(layers[last].image, layers[last].zones), settings: { loopSeconds: 2, fps: 4, ...settings }, activeLayer: ids[last],
+      layers: layers.map((l, i) => ({ id: ids[i], name: ids[i], visible: true, ...l.info })),
+      others: Object.fromEntries(layers.slice(0, last).map((l, i) => [ids[i], data(l.image, l.zones)])),
+      ...(layers.some((l) => l.cels) ? { art: { frames: 2, ms: 250, cels: Object.fromEntries(layers.flatMap((l, i) => (l.cels ? [[ids[i], l.cels]] : []))) } } : {}),
+    } as unknown as Doc;
+  };
+  const exported = (d: Doc) => {
+    const info = d.layers.at(-1)!, i = d.layers.length - 1;
+    return exportFrames(d, d.labelsVersion, d.settings, false, null, undefined, undefined, { info, below: belowOf(d, d.labelsVersion, info) }).art
+      .map((a, f) => {
+        const under = new Uint32Array(W * H);
+        renderComposite({ ...d, ...data(nothing), layers: d.layers.map((l, k) => (k === i ? { ...l, visible: false } : l)) } as Doc, 1, f / 8, under, { sync: true });
+        return under.map((c, p) => { const o = fade(a[p], opacityOf(info)); return A(o) ? composite(c, o, info.blend ?? "normal") : c; });
+      });
+  };
+  const mixed = [zoneOf("rain", { source: 1, count: 300, colours: 2, beneath: 0 }, { color: PICK }), zoneOf("light", { whole: 1 }, { id: 2 }), zoneOf("rain", { source: 1, count: 300, colours: 2, beneath: 0 }, { id: 3, color: PICK, seed: 9 })];
+  const half = Uint8Array.from(all, (_, p) => Number(p % W < W / 2)), odd: string[] = [];
+  for (const [name, d] of [
+    ["as it is", stackOf([{ image: sky }, { image: nothing, zones: mixed }])],
+    ["faded", stackOf([{ image: sky }, { image: nothing, zones: mixed, info: { opacity: 128 } }])],
+    ["blended", stackOf([{ image: sky }, { image: nothing, zones: [mixed[1]], info: { blend: "multiply" } }])],
+    ["clipped", stackOf([{ image: sky }, { image: nothing, zones: mixed }], { clip: half })],
+  ] as [string, Doc][]) {
+    const shown = renderAllFrames(d, 1), plain = flatten(d);
+    if (!shown.some((f) => !same(f, plain))) odd.push(`${name}: does nothing`);
+    if (!exported(d).every((e, f) => same(e, shown[f]))) odd.push(`${name}: the export differs`);
+    if (name === "clipped" && shown.some((f) => f.some((c, p) => !half[p] && c !== plain[p]))) odd.push("drawn outside the clip");
+  }
+  // Below them, art animated by hand that starts out empty, and art that's see-through.
+  const lamp = [zoneOf("light", { whole: 1 })];
+  const byHand = stackOf([{ image: nothing, cels: [nothing, sky] }, { image: nothing, zones: lamp }]), moved = renderAllFrames(byHand, 1);
+  if (moved[0].some((c) => A(c)) || !moved.some((f, i) => i % 2 && !same(f, sky.data))) odd.push("art animated by hand isn't read");
+  const glass = image(W, H, (_, y) => (y < 14 ? 0x80532b1d : 0x806f3629)), through = renderAllFrames(stackOf([{ image: glass }, { image: nothing, zones: lamp }]), 1);
+  if (!through.some((f) => !same(f, glass.data))) odd.push("see-through art isn't lit");
+  check("effects on an empty layer: exports, clip, opacity, blend, cels, see-through art", !odd.length, odd.join(", "));
+
+  // Many such layers keep what's compiled for each.
+  const many = stackOf([{ image: sky }, ...Array.from({ length: 16 }, (_, i) => ({ image: image(W, H, () => 0), zones: [zoneOf("light", { whole: 1 }, { seed: i + 1 })] }))]);
+  const kept = () => layerStack(many, 1).slice(1).map((l) => compiledZones({ ...many, ...l.data, activeLayer: l.info.id } as Doc, 1, true).get(1));
+  const once = kept();
+  check("sixteen effect layers stay compiled", once.every(Boolean) && kept().every((c, i) => c === once[i]));
+
+  // What's picked is what shows: solo, compare, hidden layers, layers that move.
+  const bobbing = zoneOf("bob", { strength: 4 }), dot = image(W, H, (x, y) => (x >= 20 && x < 23 && y >= 20 && y < 23 ? 0xff00ffff : 0));
+  const flying = { ...stackOf([{ image: sky }, { image: dot, zones: [bobbing] }]), labels: Uint8Array.from(dot.data, (c) => Number(A(c) > 0)), fx: {} } as Doc;
+  const strays: string[] = [];
+  const away = evenly(8).findIndex((_, f) => { const a = artFrame(flying, 1, f, { sync: true }).data; return a[21 * W + 21] !== 0xff00ffff || a[20 * W + 21] !== 0xff00ffff; });
+  if (away < 0) strays.push("the dot never moves");
+  else {
+    const at = artFrame(flying, 1, away, { sync: true }).data.indexOf(0xff00ffff), was = [20, 22].map((y) => y * W + 21).find((p) => artFrame(flying, 1, away, { sync: true }).data[p] !== 0xff00ffff)!;
+    if (shapeAt(flying, 1, at % W, Math.floor(at / W), away, { sync: true })?.w !== 3) strays.push("a moved shape isn't found where it is");
+    if (shapeAt(flying, 1, was % W, Math.floor(was / W), away, { sync: true })) strays.push("a moved shape is found where it was");
+    if (artFrame(flying, 1, away, { sync: true, original: true }).data[was] !== 0xff00ffff) strays.push("comparing shows the art as it is");
+  }
+  if (shapeAt({ ...flying, layers: flying.layers.map((l, i) => (i ? { ...l, opacity: 0 } : l)) } as Doc, 1, 21, 21, 0, { sync: true })) strays.push("a faded-out layer is picked from");
+  check("shapes and colours are picked as they show", !strays.length, strays.join(", "));
+
+  // A colour tried on compiles nothing again, and a setting with keys that needs a colour offers one.
+  const tints = (["stars", "rain", "snow"] as BehaviourId[]).filter((b) => {
+    const z = zoneOf(b, { source: 1 });
+    return compileKey(z, 1) !== compileKey({ ...z, color: PICK, colors: { far: PICK, c2: PICK } }, 1);
+  });
+  const glinting = zoneOf("water", { glints: 0, glintColours: 1 });
+  check("a tried colour recompiles nothing; keyed settings offer their colours", !tints.length && !canColour(glinting) && canColour({ ...glinting, keys: { glints: [{ t: 0, v: 0 }, { t: 0.5, v: 0.6 }] } }), tints.join(", "));
+
+  // A lamp faded out doesn't hold back another; half of one is half of what it does.
+  const flakes = zoneOf("snow", { source: 1, count: 300, colours: 2 }, { color: "#8090a0" });
+  const lit = (...lamps: Partial<Zone>[]) => frames(sky, all, [flakes, ...lamps.map((l, i) => zoneOf("relight", { clip: 1, whole: 1, motion: 0, darkness: 3, brighten: 2, lightX: i ? 0.9 : 0.1 }, { id: i + 2, ...l }))], [0.3])[0];
+  const alone = lit({}), withGone = lit({}, { opacity: 0 }), none = lit({ opacity: 0 }), some = lit({ opacity: 128 });
+  check("clipped lamps count as much as their opacity", same(alone, withGone) && same(none, draw(sky, all, flakes, 0.3)) && !same(some, alone) && !same(some, none));
+
+  // A ring on the water spreads all the way, also at the default speed.
+  const pond = (splashSize: number) =>
+    frames(nothing, all, zoneOf("rain", { source: 1, count: 40, land: 2, splashes: 1, splashStyle: 2, splashSize, sheets: 0, colours: 2 }), evenly(48))
+      .reduce((n, f) => n + f.slice((H - 6) * W).filter((c) => A(c)).length, 0);
+  check("rain: a bigger ring is bigger", pond(4) > pond(1) * 1.3, `${pond(1)} → ${pond(4)} px`);
+
+  // A spot dragged on a big canvas lands on every pixel.
+  const box = { x: "pivotX", y: "pivotY", label: "", box: { x0: 0, y0: 0, x1: 499, y1: 499 }, min: 0, max: 1 };
+  check("a spot can be any pixel", Array.from({ length: 500 }, (_, v) => spotPixel(spotShare(box, v, 0, 499), 0, 499)).every((v, i) => v === i));
+
+  // Picking: a step of its own each time, and over when its zone goes.
+  const st = useStore.getState, before = { ...st() };
+  st().replaceDoc({ ...doc, zones: [zoneOf("glow")] } as Doc);
+  st().setTool("brush");
+  st().startPick(1, "colour");
+  st().updateZone(1, withColour(st().zones[0], "main", PICK), null);
+  st().updateZone(1, withColour(st().zones[0], "outer", PICK), null);
+  const steps = st().past.length;
+  st().deleteZone(1);
+  check("picks are undone one by one, and end with their zone", steps === 2 && st().tool === "brush" && st().pickingFor === null, `${steps} steps, ${st().tool}`);
+  useStore.setState(before);
 
   // Leaning one way only leans that way: the top of a post never goes to the other side.
   const post = image(21, 24, (x, y) => (x >= 9 && x < 12 && y > 3 ? 0xff4a8bc5 : 0));

@@ -22,8 +22,10 @@ export function spotOf(zone: Zone, image: PixelImage, cz: CompiledZone | undefin
   if (zone.behaviour === "rotate" && P("pivot") === 5) return { x: "pivotX", y: "pivotY", label: "pivot", box: { x0: 0, y0: 0, x1: image.w - 1, y1: image.h - 1 }, min: 0, max: 1 };
   return null;
 }
-/** A spot's setting for canvas position `v`, along a side of its box from `lo` to `hi`. */
-export const spotShare = (s: Spot, v: number, lo: number, hi: number) => Math.round(Math.min(s.max, Math.max(s.min, (v - lo) / Math.max(1, hi - lo))) * 100) / 100;
+/** A spot's setting for canvas position `v`, along a side of its box from `lo` to `hi`: exactly the pixel there. */
+export const spotShare = (s: Spot, v: number, lo: number, hi: number) => Math.min(s.max, Math.max(s.min, (Math.round(v) - lo) / Math.max(1, hi - lo)));
+/** The pixel a spot's setting `share` is, along that side. */
+export const spotPixel = (share: number, lo: number, hi: number) => Math.round(lo + share * (hi - lo));
 
 /** Every pixel edge between inside and outside as runs, four numbers each: x, y, length, and 1 for a run going down (0: across). */
 export function edgeRuns(inside: Uint8Array, w: number, h: number): number[] {

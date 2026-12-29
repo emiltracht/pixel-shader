@@ -650,6 +650,8 @@ export function renderPrecip(
   const thick = Math.max(1, Math.round(P("thickness")));
   const splashes = rain ? P("splashes") : 0;
   const stages = rain && f.ground ? splashStages(P("splashStyle"), Math.max(1, Math.round(P("splashSize")))) : [];
+  // (Specks as they were first drawn stop with their drop's time.)
+  const wholeSplash = P("splashStyle") > 0 || P("splashSize") > 1;
   const rest = rain ? 0 : P("rest") * T;
   const tail = rain ? P("tail") : 0;
   const farOpacity = P("farOpacity");
@@ -745,7 +747,7 @@ export function renderPrecip(
         splash = rain && r(8) < splashes;
       }
     }
-    const ends = Math.min(D, (land - sIn) / speed + (splash ? stages[stages.length - 1].t : 0)) + (land < sOut ? rest : 0);
+    const ends = Math.min(splash && wholeSplash ? Infinity : D, (land - sIn) / speed + (splash ? stages[stages.length - 1].t : 0)) + (land < sOut ? rest : 0);
     // It sets off once per base cycle, at its own moment (drawn ones: so they're
     // where they were drawn at the start), or in a sweep with the wave.
     const lagAt = lag ? lag[Math.min(h - 1, Math.max(0, Math.round(cy))) * w + Math.min(w - 1, Math.max(0, Math.round(cx)))] : 0;

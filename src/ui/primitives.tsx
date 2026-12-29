@@ -796,7 +796,7 @@ export function Popover({
     const opener = document.activeElement as HTMLElement | null;
     const el = ref.current;
     if (el && !el.contains(document.activeElement)) {
-      const first = el.querySelector<HTMLElement>("input, button:not(:disabled), [tabindex='0'], a[href]");
+      const first = el.querySelector<HTMLElement>("[data-first]") ?? el.querySelector<HTMLElement>("input, button:not(:disabled), [tabindex='0'], a[href]");
       first?.focus({ preventScroll: true });
     }
     return () => {

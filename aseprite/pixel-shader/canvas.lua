@@ -61,12 +61,20 @@ return function(M)
       C.tool, C.picking, C.slot, aim = id, nil, nil, nil
       E.repaint()
     end
-    -- The eyedropper: a colour for the zone, or shapes for it to scatter.
+    -- The eyedropper: a colour for the zone, or shapes for it to scatter. It
+    -- picks for the zone it was taken up for, then gives back the tool before it.
+    local pickFor, toolWas = nil, "select"
+    local function selected() return S.doc.activeLayer .. " " .. tostring(S.zone) end
+    function C.endPick() if C.tool == "picker" then C.setTool(toolWas) end end
     function C.pick(what, slot)
-      if C.tool == "picker" and C.picking == what and C.slot == slot then return C.setTool("select") end
+      if C.tool == "picker" and C.picking == what and C.slot == slot then return C.endPick() end
+      if C.tool ~= "picker" then toolWas = C.tool end
+      pickFor = selected()
       C.tool, C.picking, C.slot, aim = "picker", what, slot, nil
       E.repaint()
     end
+    -- What's selected may have changed.
+    function C.looked() if pickFor ~= selected() then C.endPick() end end
     function C.painting() return PAINTS[C.tool] == true end
     function C.setSize(n)
       size = math.max(1, math.min(64, n))
@@ -321,18 +329,21 @@ return function(M)
       end
       if tool == "picker" then
         local info, f = E.view().info, E.at()
-        if not info then return C.setTool("select") end
+        if not info or pickFor ~= selected() then return C.endPick() end
+        local seen, target = { solo = E.solo(), original = C.compare }, pickFor
         if C.picking == "shape" then
           E.change(nil, function()
-            local why = api.addShape(S, info.id, x, y, f)
+            if target ~= selected() then return "still" end
+            local why = api.addShape(S, info.id, x, y, f, seen)
             if why then E.say(why) return "still" end
           end)
         else
           local slot, shown = C.slot or "main", ev.altKey == true
           E.change(nil, function()
-            local why = api.pickColour(S, info.id, slot, x, y, f, shown)
+            if target ~= selected() then return "still" end
+            local why = api.pickColour(S, info.id, slot, x, y, f, shown, seen)
             if why then if why ~= "" then E.say(why) end return "still" end
-            C.setTool("select")
+            C.endPick()
           end)
         end
         return
@@ -714,7 +725,7 @@ return function(M)
         end
       elseif C.tool == "picker" then
         P.text(C.picking == "shape" and "Click a small shape in the art" or "Click a colour in the art", x + 2, y + 3, nil, room - 40)
-        P.button(x + room - 36, y, 36, { text = "Done", click = function() C.setTool("select") end })
+        P.button(x + room - 36, y, 36, { name = "pick done", text = "Done", click = C.endPick })
       end
     end
 

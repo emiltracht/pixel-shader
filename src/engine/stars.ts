@@ -66,6 +66,8 @@ export interface Stars {
   fromArt: boolean;
   /** Every shape on the layer is a star; the painted area doesn't matter. */
   whole: boolean;
+  /** Scattered in the built-in shapes, which take the zone's colours as they're drawn. */
+  builtIn: boolean;
 }
 
 function makeShape(w: number, h: number, data: Uint32Array, glowCentre = false): StarShape {
@@ -107,15 +109,21 @@ function makeShape(w: number, h: number, data: Uint32Array, glowCentre = false):
   return { w, h, data, ring, maxRing, cx, cy, core: best < 0 ? 0 : data[best], dim: colours > 1 ? dim : 0 };
 }
 
-/** Built-in shapes in the zone's colour: dot, plus, sparkle. */
+const inColour = new Map<number, StarShape[]>();
+/** Built-in shapes in one colour: dot, plus, sparkle. */
 function builtIn(colour: number): StarShape[] {
+  const have = inColour.get(colour);
+  if (have) return have;
   const c = (a: number) => pack(R(colour), G(colour), B(colour), a);
   const dot = makeShape(1, 1, Uint32Array.of(c(255)));
   const plus = makeShape(3, 3, Uint32Array.of(0, c(150), 0, c(150), c(255), c(150), 0, c(150), 0));
   const s = new Uint32Array(25);
   s[12] = c(255);
   for (const [i, a] of [[7, 190], [11, 190], [13, 190], [17, 190], [2, 90], [10, 90], [14, 90], [22, 90]]) s[i] = c(a);
-  return [dot, plus, makeShape(5, 5, s)];
+  const made = [dot, plus, makeShape(5, 5, s)];
+  if (inColour.size >= 64) inColour.clear();
+  inColour.set(colour, made);
+  return made;
 }
 
 /** Warm and cool starlight, and how far a star leans toward it. */
@@ -297,12 +305,10 @@ export function compileStars(img: PixelImage, mask: Int32Array, inZone: Uint8Arr
       xs.push(x0); ys.push(y0); bgs.push(s.bg);
     }
   } else {
-    const colours = starColours(zone, P("colours"));
     const picked = pickedShapes(zone).map((s) => makeShape(s.w, s.h, Uint32Array.from(s.data, (v) => v >>> 0)));
     const kind = P("shape");
     const usePicked = kind === 3 && picked.length > 0;
-    if (usePicked) shapes.push(...picked);
-    else for (const c of colours) shapes.push(...builtIn(c));
+    shapes.push(...(usePicked ? picked : builtIn(hexToPacked(zone.color))));
     const choose = () => {
       if (usePicked) return Math.floor(rand() * picked.length);
       if (kind === 0) return 0;
@@ -324,8 +330,7 @@ export function compileStars(img: PixelImage, mask: Int32Array, inZone: Uint8Arr
       }
       if (!ok) continue;
       taken.push(p);
-      // (Dot, plus and sparkle in each colour, one after another.)
-      const si = choose() + (usePicked || colours.length < 2 ? 0 : 3 * Math.floor(hash(taken.length, zone.seed, 95) * colours.length));
+      const si = choose();
       shapeOf.push(si);
       xs.push(x - shapes[si].cx);
       ys.push(y - shapes[si].cy);
@@ -346,6 +351,7 @@ export function compileStars(img: PixelImage, mask: Int32Array, inZone: Uint8Arr
   return {
     count: n, x: Int32Array.from(xs), y: Int32Array.from(ys), shape: Uint16Array.from(shapeOf), shapes,
     phase, rate, rnd, bg: Uint32Array.from(bgs), fromArt, whole,
+    builtIn: !fromArt && !whole && !(P("shape") === 3 && pickedShapes(zone).length > 0),
   };
 }
 
@@ -390,19 +396,21 @@ export function renderStars(
   const P = (id: string) => param(z.params, def, id);
   const { w, h, data } = img;
   const twinkle = P("twinkle");
+  const faint = P("faintTwinkle") === 1;
   const cyc = cycles(P("speed"));
   const sparkle = P("sparkle");
   const depth = st.fromArt || st.whole ? 0 : P("depth");
+  const tints = st.builtIn ? starColours(z, P("colours")).map(builtIn) : null;
 
   for (let i = 0; i < st.count; i++) {
-    const sh = st.shapes[st.shape[i]];
+    const sh = tints ? tints[tints.length < 2 ? 0 : Math.floor(hash(i + 1, z.seed, 95) * tints.length)][st.shape[i]] : st.shapes[st.shape[i]];
     const at = lag ? lag[Math.min(h - 1, Math.max(0, st.y[i] + sh.cy)) * w + Math.min(w - 1, Math.max(0, st.x[i] + sh.cx))] : 0;
     const s = Math.sin(TAU * (st.rate[i] * (cyc * ph - at) + st.phase[i]));
     // Mostly bright with brief dips, like real twinkling.
     const dip = Math.pow(0.5 - 0.5 * s, 2);
     // Too little to reach the first step down: only a share of the stars dims.
     const big = st.whole && sh.maxRing >= BIG_RING;
-    const far = twinkle >= FAINT || big ? twinkle : twinkle > 0 && hash(i, z.seed, 93) < twinkle / FAINT ? 0.35 : 0;
+    const far = twinkle >= FAINT || big || !faint ? twinkle : twinkle > 0 && hash(i, z.seed, 93) < twinkle / FAINT ? 0.35 : 0;
     const v = 1 - far * dip;
     const level = v > 0.72 ? 2 : v > 0.4 ? 1 : 0;
     const base = 1 - depth * 0.65 * st.rnd[i];

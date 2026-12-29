@@ -153,7 +153,7 @@ export function compileKey(zone: Zone, labelsVersion: number, riders: number[] =
       : zone.behaviour === "grass" || zone.behaviour === "hanging"
         ? String(param(zone.params, def, "stiffness"))
         : zone.behaviour === "stars" || zone.behaviour === "rain" || zone.behaviour === "snow"
-          ? `${zone.color}|${JSON.stringify(zone.colors ?? {})}|${JSON.stringify(zone.stamps ?? [])}|${paintedTree(zone) ? treeKey(zone.tree!) : ""}` // built-in shapes use the colour
+          ? `${JSON.stringify(zone.stamps ?? [])}|${paintedTree(zone) ? treeKey(zone.tree!) : ""}`
           : zone.behaviour === "falling" || zone.behaviour === "drip" || zone.behaviour === "wind"
             ? paintedTree(zone) ? treeKey(zone.tree!) : ""
           : zone.behaviour === "boil"

@@ -261,7 +261,7 @@ function emit(img: PixelImage, z: Zone, lit: Lit, lamps: Lamps, P: Param, tAt: T
   const dark = P("darkness"), bright = P("brighten");
   const range = dark + bright;
   const tint = P("tint");
-  if (range <= 0 && tint === 0) return;
+  if (range <= 0 && (tint === 0 || (tint === 1 && !P("tintAlone")))) return;
   const height = Math.max(1, P("height"));
   const reach = Math.max(1, P("reach"));
   const motion = P("motion");

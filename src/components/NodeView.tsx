@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef } from "react";
 import { create } from "zustand";
 import { envFor, nodeFn, type Place } from "../engine/sockets";
-import { compiledZones, sceneSockets, useCompileTick } from "../runtime";
+import { compiledZones, pictureOf, sceneSockets, useCompileTick } from "../runtime";
 import { playhead, useStore } from "../store";
 import { CloseIcon } from "../ui/icons";
 import { Tip } from "../ui/primitives";
@@ -20,7 +20,7 @@ const fmt = (v: number) => String(Number(v.toFixed(2)));
 export function NodeView({ zoom }: { zoom: number }) {
   const view = useNodesUI((u) => u.view);
   const zone = useStore((s) => (view ? s.zones.find((z) => z.id === view.zone) ?? null : null));
-  const image = useStore((s) => s.image);
+  const art = useStore((s) => s.image);
   const frame = useStore((s) => s.frame);
   const settings = useStore((s) => s.settings);
   const labelsVersion = useStore((s) => s.labelsVersion);
@@ -47,6 +47,8 @@ export function NodeView({ zoom }: { zoom: number }) {
     window.addEventListener("keydown", key, true);
     return () => window.removeEventListener("keydown", key, true);
   }, [view]);
+  // What the zone works on: an effect on an empty layer reads the picture below it.
+  const image = zone && art ? pictureOf(useStore.getState(), labelsVersion, zone.id) : art;
   const compiled = zone && image ? compiledZones(useStore.getState(), labelsVersion).get(zone.id) ?? null : null;
   // The same function while nothing it reads changes, so a still map isn't redrawn every frame.
   const signals = useStore((s) => s.settings.signals);

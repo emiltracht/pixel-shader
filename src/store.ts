@@ -272,7 +272,8 @@ interface State extends Doc {
   /** Add a zone; with a preset, its settings and name are used. With `on`, stacked on that zone. */
   addZone: (behaviour: BehaviourId, preset?: Preset, on?: number) => void;
   selectZone: (id: number | null) => void;
-  updateZone: (id: number, patch: Partial<Zone>, tag?: string) => void;
+  /** `tag`: changes in a row with the same one are one undo step (by default, those to the same fields); null: a step of its own. */
+  updateZone: (id: number, patch: Partial<Zone>, tag?: string | null) => void;
   setParam: (id: number, key: string, value: number) => void;
   resetParams: (id: number) => void;
   /** Keyframes (see engine/keys.ts): a key at loop time `t`, new or changed. */
@@ -1068,7 +1069,7 @@ export const useStore = create<State>((set, get) => {
     },
 
     updateZone: (id, patch, tag) => {
-      commit(tag ?? `zone:${id}:${Object.keys(patch).join(",")}`);
+      commit(tag === null ? "" : tag ?? `zone:${id}:${Object.keys(patch).join(",")}`);
       mapZone(id, (z) => ({ ...z, ...patch }));
     },
 
@@ -1172,6 +1173,7 @@ export const useStore = create<State>((set, get) => {
     },
 
     deleteZone: (id) => {
+      if (get().pickingFor === id) get().stopPick();
       commit();
       const s = get();
       const back = belowOf(s.zones, id);
@@ -1182,7 +1184,6 @@ export const useStore = create<State>((set, get) => {
       set({
         zones,
         solo: s.solo === id ? null : s.solo,
-        pickingFor: s.pickingFor === id ? null : s.pickingFor,
         selectedZoneId: s.selectedZoneId === id ? (zones.at(-1)?.id ?? null) : s.selectedZoneId,
         labelsVersion: s.labelsVersion + 1,
         labelsTick: s.labelsTick + 1,

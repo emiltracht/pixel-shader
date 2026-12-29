@@ -15,7 +15,7 @@ import { useShallow } from "zustand/react/shallow";
 import { usePrefs } from "../shortcuts";
 import { belowOf, hoverZone, isOverlay, selectedZone, unhoverList, stackBlock, useStore, zoneCounts } from "../store";
 import { useFont } from "../theme";
-import { GROUP_ORDER, formatValue, groupOf, groupTitle, shapeSetting, wantsShapes, type GroupId } from "../zoneUI";
+import { GROUP_ORDER, atMost, formatValue, groupOf, groupTitle, shapeSetting, wantsShapes, type GroupId } from "../zoneUI";
 import { ColourRows, MixRows, ShapePicker, usePalette } from "./LookFields";
 import {
   ChevronIcon, CloseIcon, CopyIcon, DiceIcon, DotsIcon, DownIcon, NodesIcon, ResetIcon, SoloIcon, StackIcon, TrashIcon, UpIcon,
@@ -164,7 +164,8 @@ function ZoneInspector({ zone }: { zone: Zone }) {
 
   const count = useMemo(() => zoneCounts(useStore.getState())[zone.id], [v.labelsVersion, zone.id]);
 
-  const visible = (p: ParamDef) => paramVisible(p, zone.params, def);
+  const most = atMost(zone);
+  const visible = (p: ParamDef) => paramVisible(p, most.params, def);
   const byGroup = new Map<GroupId, ParamDef[]>();
   for (const p of def.params) {
     if (!visible(p)) continue;
@@ -547,7 +548,7 @@ function ParamControl({ p, zone, loopSeconds, accent, bare }: { p: ParamDef; zon
     return <AngleDial label={p.label} value={v} hint={p.hint} defaultValue={p.default} adornment={key} compact={bare} onChange={(x) => setParam(zone.id, p.id, x)} />;
   }
   if (p.kind === "select") {
-    const options = p.options!.filter((o) => !o.showIf || paramVisible({ ...p, showIf: o.showIf }, zone.params, def));
+    const options = p.options!.filter((o) => !o.showIf || paramVisible({ ...p, showIf: o.showIf }, atMost(zone).params, def));
     return <SelectControl p={p} value={v} options={options} onChange={(x) => setParam(zone.id, p.id, x)} />;
   }
 

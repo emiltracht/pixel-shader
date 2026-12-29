@@ -288,14 +288,15 @@ export function wand(s: Session, x: number, y: number, f: number, object: boolea
 }
 
 /** One of the zone's colours from the art, on any layer; with `shown`, with the effects on it. Returns why not, or nothing. */
-export function pickColour(s: Session, id: number, slot: string, x: number, y: number, f: number, shown = false): string | undefined {
+export function pickColour(s: Session, id: number, slot: string, x: number, y: number, f: number, shown = false, look: { solo?: boolean; original?: boolean } = {}): string | undefined {
   const { w, h } = s.doc.image!, zone = zoneOf(s, id), doc = seen(s);
   if (!zone || x < 0 || y < 0 || x >= w || y >= h) return "";
-  let c = shown ? 0 : artFrame(doc, s.version, f, true).data[y * w + x];
+  const opts = { sync: true, original: !!look.original, solo: look.solo ? s.zone : null };
+  let c = shown ? 0 : artFrame(doc, s.version, f, opts).data[y * w + x];
   // Nothing of the art's there: the colour as it shows.
   if (c >>> 24 === 0) {
     const out = new Uint32Array(w * h);
-    renderComposite(doc, s.version, f / frameCount(doc.settings), out, { sync: true });
+    renderComposite(doc, s.version, f / frameCount(doc.settings), out, opts);
     c = out[y * w + x];
   }
   if (c >>> 24 === 0) return "Nothing there to pick a colour from.";
@@ -305,10 +306,10 @@ export function pickColour(s: Session, id: number, slot: string, x: number, y: n
 }
 
 /** A small shape from the art, on any layer, for the zone to draw. Returns why not, or nothing. */
-export function addShape(s: Session, id: number, x: number, y: number, f: number): string | undefined {
+export function addShape(s: Session, id: number, x: number, y: number, f: number, look: { solo?: boolean; original?: boolean } = {}): string | undefined {
   const zone = zoneOf(s, id);
   if (!zone) return "";
-  const stamp = shapeAt(seen(s), s.version, x, y, f, true);
+  const stamp = shapeAt(seen(s), s.version, x, y, f, { sync: true, original: !!look.original, solo: look.solo ? s.zone : null });
   if (!stamp) return `Click right on ${shapeSetting(zone)?.what ?? "a small shape"}: a small shape that stands out from what's around it.`;
   commit(s);
   change(s, id, (z) => ({ ...z, ...withShape(z, stamp) }));

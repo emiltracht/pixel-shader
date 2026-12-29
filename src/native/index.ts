@@ -10,7 +10,7 @@ import { hasMotion, indexLayers, isGroup, mergedParent, depthOf } from "../layer
 import { ALL_PRESETS, PRESETS } from "../presets";
 import { compiledZones, renderComposite } from "../runtime";
 import { defaultColour, dropMarks, effectOnly, handDrawn, isOverlay, nextZoneId, releaseOrphans, zoneName } from "../store";
-import { GROUPS, GROUP_ORDER, formatValue, groupOf, groupTitle, canColour, colourSlots, wantsShapes, withColour, withoutColour } from "../zoneUI";
+import { GROUPS, GROUP_ORDER, atMost, formatValue, groupOf, groupTitle, canColour, colourSlots, wantsShapes, withColour, withoutColour } from "../zoneUI";
 import { pixelsOf } from "./paint";
 import { areaSize, change, commit, zoneOf, type Picked, type Session } from "./session";
 import { clipTo, putKey, setClipTo } from "./tracks";
@@ -316,7 +316,8 @@ export function settings(s: Session, f = 0): { id: string; title: string; contro
   const first: Record<string, number> = { ...defaultParams(zone.behaviour), ...presetOf(zone.preset)?.params };
   const now = zoneAt(zone, f / frameCount(s.doc.settings));
   const clip = clipTo(s, zone.id);
-  const shown = def.params.filter((p) => (p.kind === "clip" ? !!clip : paramVisible(p, zone.params, def)));
+  const most = atMost(zone).params;
+  const shown = def.params.filter((p) => (p.kind === "clip" ? !!clip : paramVisible(p, most, def)));
   return GROUP_ORDER.map((g) => {
     const list = shown.filter((p) => groupOf(p, def) === g);
     // How it's split comes before what the pieces then do.
@@ -337,7 +338,7 @@ export function settings(s: Session, f = 0): { id: string; title: string; contro
           id: p.id, label: p.label, hint: p.hint ?? "", value, text: formatValue(p, value, seconds),
           kind: p.kind === "select" ? "select" : "slider",
           at: Math.round((value - p.min) / p.step), start: Math.round(((first[p.id] ?? p.default) - p.min) / p.step), steps: stepsOf(p),
-          options: (p.options ?? []).filter((o) => !o.showIf || paramVisible({ ...p, showIf: o.showIf }, zone.params, def)).map((o) => ({ value: o.value, label: o.label })),
+          options: (p.options ?? []).filter((o) => !o.showIf || paramVisible({ ...p, showIf: o.showIf }, most, def)).map((o) => ({ value: o.value, label: o.label })),
           locked: wired ? "nodes" : "", keys: wired ? "no" : keysOf(s, zone, p, f),
         };
       }),

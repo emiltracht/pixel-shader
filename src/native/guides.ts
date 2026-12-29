@@ -4,7 +4,7 @@ import { trackValue, zoneAt, zoneTracks } from "../engine/keys";
 import { stateOf } from "../engine/modes";
 import { smokeMouth } from "../engine/smoke";
 import { frameCount, type BehaviourId, type Zone } from "../engine/types";
-import { spotOf, spotShare } from "../overlay";
+import { spotOf, spotPixel, spotShare } from "../overlay";
 import { compiledZones } from "../runtime";
 import { change, commit, zoneOf, type Session } from "./session";
 import { putKey } from "./tracks";
@@ -104,7 +104,7 @@ export function guides(s: Session, f: number): Guides | null {
     const spot = spotOf(zone, img, zone.behaviour === "rays" ? compiled(s, zone.id) : undefined);
     if (!spot) return null;
     const { x0, y0, x1, y1 } = spot.box;
-    g.handles.push({ id: "spot", x: x0 + P(spot.x) * (x1 - x0), y: y0 + P(spot.y) * (y1 - y0), label: spot.label, ...(spot.min < 0 ? { free: true } : {}) });
+    g.handles.push({ id: "spot", x: spotPixel(P(spot.x), x0, x1), y: spotPixel(P(spot.y), y0, y1), label: spot.label, ...(spot.min < 0 ? { free: true } : {}) });
   }
   return g;
 }

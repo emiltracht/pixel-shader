@@ -12,6 +12,7 @@ import { frameCount, type Ease, type Key, type PixelImage, type Zone } from "../
 import { depthOf, indexLayers, isGroup, isShown, opacityOf, subtree, type LayerInfo } from "../layers";
 import { pixelsToCanvas } from "../io";
 import { usePrefs } from "../shortcuts";
+import { atMost } from "../zoneUI";
 import { hoverZone, isOverlay, playhead, takesZone, unhoverList, stackBlock, useStore, zoneCounts } from "../store";
 import { ModeIcon } from "../ui/ModeIcon";
 import {
@@ -59,7 +60,7 @@ function thumb(img: PixelImage) {
 /** The settings a zone can key, in the order the inspector shows them. */
 function keyableParams(zone: Zone) {
   const def = getBehaviour(zone.behaviour);
-  return def.params.filter((p) => keyable(p) && paramVisible(p, zone.params, def));
+  return def.params.filter((p) => keyable(p) && paramVisible(p, atMost(zone).params, def));
 }
 
 type ZoneInfo = { zone: Zone; base?: Zone; below?: Zone; indent: number; index: number };

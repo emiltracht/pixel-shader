@@ -328,6 +328,7 @@
    "waveFrom": 0,
    "waveDir": 90,
    "waveBand": 3,
+   "clearSky": 1,
    "beneath": 1
   },
   "shimmer": {
@@ -448,6 +449,7 @@
    "waveFrom": 0,
    "waveDir": 0,
    "waveBand": 3,
+   "tintAlone": 1,
    "beneath": 1
   },
   "wander": {
@@ -472,6 +474,7 @@
    "waveFrom": 0,
    "waveDir": 0,
    "waveBand": 3,
+   "tintAlone": 1,
    "beneath": 1
   },
   "emit": {
@@ -494,6 +497,7 @@
    "waveFrom": 0,
    "waveDir": 0,
    "waveBand": 3,
+   "tintAlone": 1,
    "beneath": 1
   },
   "lightning": {
@@ -645,6 +649,7 @@
    "waveFrom": 0,
    "waveDir": 0,
    "waveBand": 3,
+   "faintTwinkle": 1,
    "beneath": 1
   },
   "particles": {

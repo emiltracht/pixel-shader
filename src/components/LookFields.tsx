@@ -39,7 +39,7 @@ export function ColourField({ zone, slot }: { zone: Zone; slot: ColourSlot }) {
   const field = useRef<HTMLButtonElement>(null);
   const hex = tried ?? slot.hex;
   const s = useStore.getState();
-  const set = (to: string, drag = false) => s.updateZone(zone.id, withColour(zone, slot.id, to), drag ? `color:${zone.id}:${slot.id}` : undefined);
+  const set = (to: string, drag = false) => s.updateZone(zone.id, withColour(zone, slot.id, to), drag ? `color:${zone.id}:${slot.id}` : null);
   const extra = slot.id !== "main";
   return (
     <div className="grid min-h-7 grid-cols-[var(--label,76px)_minmax(0,1fr)] items-center gap-x-2.5">
@@ -66,7 +66,7 @@ export function ColourField({ zone, slot }: { zone: Zone; slot: ColourSlot }) {
           </Popover>
         </div>
         {extra && slot.set && (
-          <button type="button" aria-label={`Clear ${slot.label}`} title="Clear" onClick={() => s.updateZone(zone.id, withoutColour(zone, slot.id))} className="inline-flex h-7 w-6 shrink-0 items-center justify-center border border-l-0 border-edge-strong text-muted hover:text-fg">
+          <button type="button" aria-label={`Clear ${slot.label}`} title="Clear" onClick={() => s.updateZone(zone.id, withoutColour(zone, slot.id), null)} className="inline-flex h-7 w-6 shrink-0 items-center justify-center border border-l-0 border-edge-strong text-muted hover:text-fg">
             <CloseIcon size={9} />
           </button>
         )}
@@ -136,7 +136,7 @@ function Swatches({ hex, onChange, onDone }: { hex: string; onChange: (hex: stri
           <input type="color" value={hex || "#ffffff"} onChange={(e) => onChange(e.target.value, true)} className="absolute inset-0 cursor-pointer opacity-0" aria-label="Any colour" />
         </label>
         <input
-          autoFocus
+          data-first
           aria-label="Hex"
           placeholder="#"
           spellCheck={false}
@@ -186,7 +186,7 @@ export function ShapePicker({ zone }: { zone: Zone }) {
             type="button"
             title="Remove this shape"
             aria-label="Remove this shape"
-            onClick={() => s.updateZone(zone.id, withoutShape(zone, i))}
+            onClick={() => s.updateZone(zone.id, withoutShape(zone, i), null)}
             className="flex size-8 items-center justify-center overflow-hidden border border-edge-strong hover:border-danger"
           >
             <img src={stampUrl(st)} alt="" className="pixelated" style={{ width: st.w * k, height: st.h * k }} />

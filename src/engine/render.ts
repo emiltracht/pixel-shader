@@ -697,7 +697,7 @@ function renderClipped(img: PixelImage, above: [Zone, CompiledZone][], ph: numbe
   // clock (Time), and its Reach and Pulse say where it may light.
   const lamp = ([z, c]: [Zone, CompiledZone]) => {
     const t = retime(z, ph);
-    return { z, lit: stateOf(c, "relight")!, lag: effectLag(img, z, c), ph: t, keep: fadesReach(z) ? thinGate(img, z, c, t) : null, mix: plainMix(z) ? null : mixer(z, n) };
+    return { z, lit: stateOf(c, "relight")!, lag: effectLag(img, z, c), ph: t, keep: fadesReach(z) ? thinGate(img, z, c, t) : null, mix: (z.blend ?? "normal") === "normal" ? null : mixer({ ...z, opacity: 255 }, n), share: (z.opacity ?? 255) / 255 };
   };
   const lamps = above.filter(([z, c]) => z.behaviour === "relight" && stateOf(c, "relight"));
   let lampsDone = false;

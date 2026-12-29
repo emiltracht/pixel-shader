@@ -8,7 +8,7 @@ import {
 import type { CompiledZone } from "../engine/compile";
 import { builtInLead } from "../engine/render";
 import type { BehaviourId, PixelImage, Zone } from "../engine/types";
-import { compiledZones } from "../runtime";
+import { compiledZones, pictureOf } from "../runtime";
 import { playhead, useStore } from "../store";
 import { cycles } from "../engine/util";
 
@@ -640,7 +640,7 @@ export function unfoldInto(z: Zone, socket: string) {
   const s = useStore.getState();
   // The zone as painted now (compiled here if the worker hasn't yet): it places the built-in in time.
   const c = s.image ? compiledZones(s as import("../store").Doc, s.labelsVersion, true).get(z.id) ?? null : null;
-  const n = unfold(z, socket, s.image, c, playhead(s));
+  const n = unfold(z, socket, s.image && pictureOf(s as import("../store").Doc, s.labelsVersion, z.id), c, playhead(s));
   if (n) plugNew(z, socket, n);
 }
 

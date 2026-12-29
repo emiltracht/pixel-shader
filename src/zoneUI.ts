@@ -1,5 +1,6 @@
 import { EFFECTS, LIGHT_MODES, getBehaviour, param, type BehaviourDef, type ParamDef } from "./engine/behaviours";
 import type { BehaviourId, Stamp, Zone } from "./engine/types";
+import { zoneTracks } from "./engine/keys";
 import { NIGHT, cycles, darkerShade, hexToPacked, mixColour, packedToHex } from "./engine/util";
 
 /**
@@ -90,6 +91,19 @@ export function formatValue(p: ParamDef, v: number, loopSeconds: number) {
   }
 }
 
+/**
+ * The zone with each keyed setting as high as its keys take it: what the
+ * choice of settings to show goes by, so one a keyed setting needs is there
+ * whatever the playhead is on.
+ */
+export function atMost(zone: Zone): Zone {
+  const tracks = zoneTracks(zone), ids = Object.keys(tracks);
+  if (!ids.length) return zone;
+  const params = { ...zone.params };
+  for (const id of ids) params[id] = Math.max(...tracks[id].map((k) => k.v));
+  return { ...zone, params };
+}
+
 // ---- shapes picked from the art ----------------------------------------------
 
 /** How a mode takes shapes picked from the art: the setting that says so, and what to call one. Null when it doesn't. */
@@ -131,7 +145,8 @@ export function withoutShape(zone: Zone, k: number): Pick<Zone, "stamps" | "para
 // ---- colours -------------------------------------------------------------------
 
 /** The settings that make a zone draw in a colour of its own. Null: as it's set, it has no use for one. */
-function pickSettings(zone: Zone): Record<string, number> | null {
+function pickSettings(set: Zone): Record<string, number> | null {
+  const zone = atMost(set);
   const def = getBehaviour(zone.behaviour);
   const P = (id: string) => param(zone.params, def, id);
   if (drawsShapes(zone)) return null;
@@ -171,7 +186,8 @@ export interface ColourSlot {
 const MAIN_LABEL: Partial<Record<BehaviourId, string>> = { fire: "Core", water: "Glints", shadows: "Shadow", dissolve: "Glow" };
 
 /** The colours a zone draws in, as it's set, the main one first. */
-export function colourSlots(zone: Zone): ColourSlot[] {
+export function colourSlots(set: Zone): ColourSlot[] {
+  const zone = atMost(set);
   const def = getBehaviour(zone.behaviour);
   const P = (id: string) => param(zone.params, def, id);
   const out: ColourSlot[] = [];
