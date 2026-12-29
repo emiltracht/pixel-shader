@@ -4,7 +4,7 @@ Calm, seamless loops for pixel art, painted directly onto images or Aseprite fil
 
 [Web app](https://pixel-shader.com) · [Desktop downloads](https://github.com/emiltracht/pixel-shader/releases/latest) · [Discord](https://pixel-shader.com/discord)
 
-![Home by sæg](src/assets/gallery/home.gif)
+![Home by sæg](src/assets/gallery/home.webp)
 
 *Home* by [sæg](https://sageplus.carrd.co/).
 

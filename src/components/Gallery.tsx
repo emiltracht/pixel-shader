@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ArrowRightIcon, CloseIcon } from "../ui/icons";
 import overStill from "../assets/gallery/over.png";
-import overLoop from "../assets/gallery/over.gif";
+import overLoop from "../assets/gallery/over.webp";
 import moveStill from "../assets/gallery/move.png";
-import moveLoop from "../assets/gallery/move.gif";
+import moveLoop from "../assets/gallery/move.webp";
 import homeStill from "../assets/gallery/home.png";
-import homeLoop from "../assets/gallery/home.gif";
+import homeLoop from "../assets/gallery/home.webp";
 import ameliaStill from "../assets/gallery/amelia.png";
 import ameliaLoop from "../assets/gallery/amelia.webp";
 import xmasLoop from "../assets/gallery/merrychristmas.webp";
