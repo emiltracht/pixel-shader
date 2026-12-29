@@ -120,7 +120,7 @@ const blades: ParamDef[] = [
 const split: ParamDef = {
   id: "split", label: "Split", min: 0, max: 1, step: 1, default: 0, kind: "select", structural: true,
   options: [{ value: 0, label: "Auto" }, { value: 1, label: "Manual" }],
-  hint: "Auto cuts the zone into pieces along the art's outlines: best for big fields of grass or foliage. Manual lets you mark the pieces yourself, e.g. one stroke across each of five big leaf clumps.",
+  hint: "Auto cuts the zone into pieces along the art's outlines: best for big fields of grass or foliage. Manual: draw a stroke across each piece yourself, e.g. one across each of five big leaf clumps; the rest joins the nearest piece along the outlines. Until you mark one, it splits automatically.",
 };
 /**
  * Whole-object behaviours can opt into pieces: Off (default) moves the zone
@@ -130,7 +130,7 @@ const objectSplit: ParamDef[] = [
   {
     id: "split", label: "Split", min: 0, max: 2, step: 1, default: 0, kind: "select", structural: true,
     options: [{ value: 0, label: "Off" }, { value: 2, label: "Auto" }, { value: 1, label: "Manual" }],
-    hint: "Off moves the whole zone as one object. Auto makes every separate object in the zone (a row of trees, several flags, a group of slimes) move on its own, a little differently. Manual: mark the pieces yourself with the piece tool (K), e.g. when the objects touch.",
+    hint: "Off moves the whole zone as one object. Auto makes every separate object in the zone (a row of trees, several flags, a group of slimes) move on its own, a little differently. Manual: draw a stroke across each piece yourself, e.g. when the objects touch; the rest joins the nearest piece along the outlines. Until you mark one, it splits automatically.",
   },
   {
     id: "variation", label: "Variation", min: 0, max: 1, step: 0.01, default: 0.5, format: "pct",
@@ -357,7 +357,7 @@ function precipParams(kind: "rain" | "snow"): ParamDef[] {
       id: "land", label: rain ? "Splash" : "Land", min: 0, max: 2, step: 1, default: 0, kind: "select", structural: true,
       showIf: { param: "source", values: [0, 1] },
       options: [{ value: 0, label: "Off" }, { value: 2, label: "Area's bottom" }, { value: 1, label: "Painted ground" }],
-      hint: `Off: the ${what} fall through the whole painted area and out of it. Area's bottom: they ${rain ? "splash" : "settle"} on its lowest pixels. Painted ground: paint the ground inside the area with the ground tool (K); ${what} that reach it ${rain ? "land and splash" : "settle"} there.`,
+      hint: `Off: the ${what} fall through the whole painted area and out of it. Area's bottom: they ${rain ? "splash" : "settle"} on its lowest pixels. Painted ground: paint the ground inside the area; ${what} that reach it ${rain ? "land and splash" : "settle"} there.`,
     },
     ...(rain
       ? [
@@ -510,7 +510,7 @@ const DEFS: BehaviourDef[] = [
       {
         id: "source", label: "Fall from", min: 0, max: 2, step: 1, default: 0, kind: "select",
         options: [{ value: 0, label: "The tree" }, { value: 2, label: "Painted tree" }, { value: 1, label: "Blown in" }],
-        hint: "The tree: leaves let go of the art in the painted area (everything but its background). Painted tree: paint the tree inside the area with the tree tool (K), and leaves let go only from there. Blown in: they come in from outside the area, from the side the wind blows from, for a tree that's out of frame.",
+        hint: "The tree: leaves let go of the art in the painted area (everything but its background). Painted tree: paint the tree inside the area, and leaves let go only from there (until you paint it, from the tree found by its colours). Blown in: they come in from outside the area, from the side the wind blows from, for a tree that's out of frame.",
       },
       {
         id: "colours", label: "Colours", min: 0, max: 2, step: 1, default: 0, kind: "select",
@@ -554,7 +554,7 @@ const DEFS: BehaviourDef[] = [
     id: "rain",
     label: "Rain",
     blurb: "Streaks, splashes and lightning",
-    tip: "Paint over the sky. Scatter: streaks fall through the painted area, lighter than the sky they cross. For splashes, set Splash to Painted ground and paint the ground with K. From the art: the drops you drew fall from where they are. Whole layer: everything on this layer is rain, nothing to paint.",
+    tip: "Paint over the sky. Scatter: streaks fall through the painted area, lighter than the sky they cross. For splashes, set Splash to Painted ground and paint the ground. From the art: the drops you drew fall from where they are. Whole layer: everything on this layer is rain, nothing to paint.",
     icon: [
       "..#.....#.",
       "..#..#..#.",
@@ -573,7 +573,7 @@ const DEFS: BehaviourDef[] = [
     id: "snow",
     label: "Snow",
     blurb: "Flakes that sway down in layers",
-    tip: "Paint over the sky. Scatter: flakes fall through the painted area, lit by the scene (they glow near lamps and in their colour, and fade in the dark), or as shapes you pick from the art. To have them settle on the ground, set Land to Painted ground and paint it with K. From the art: the flakes you drew fall from where they are. Whole layer: everything on this layer is snow, nothing to paint.",
+    tip: "Paint over the sky. Scatter: flakes fall through the painted area, lit by the scene (they glow near lamps and in their colour, and fade in the dark), or as shapes you pick from the art. To have them settle on the ground, set Land to Painted ground and paint it. From the art: the flakes you drew fall from where they are. Whole layer: everything on this layer is snow, nothing to paint.",
     icon: [
       "..#.......",
       ".###...#..",
@@ -609,7 +609,7 @@ const DEFS: BehaviourDef[] = [
       {
         id: "source", label: "Drips from", min: 0, max: 1, step: 1, default: 0, kind: "select", structural: true,
         options: [{ value: 0, label: "Top edge" }, { value: 1, label: "Painted" }],
-        hint: "Top edge: drops form along the top of the area and land on its bottom. Painted: paint with the ledge tool (K). What you paint where it meets the top of the area (a ceiling, a branch's underside) drips; what you paint lower down with air above it (a puddle, a rock) is where drops land, else they fall to the bottom of the area.",
+        hint: "Top edge: drops form along the top of the area and land on its bottom. Painted: paint the ledges yourself. What you paint where it meets the top of the area (a ceiling, a branch's underside) drips; what you paint lower down with air above it (a puddle, a rock) is where drops land, else they fall to the bottom of the area.",
       },
       { id: "count", label: "Drips", min: 1, max: 12, step: 1, default: 2, format: "num",
         hint: "How many places drip. They spread out over the edge or the painted ledges." },
@@ -755,7 +755,7 @@ const DEFS: BehaviourDef[] = [
           { value: 0, label: "Top" }, { value: 1, label: "Bottom" }, { value: 2, label: "Left" }, { value: 3, label: "Right" },
           { value: 4, label: "Ends" }, { value: 5, label: "Painted" },
         ],
-        hint: "Where each strand is attached. Ends: strings and garlands tied at each end swing in the middle. Painted: paint the roots with the root tool (K).",
+        hint: "Where each strand is attached. Ends: strings and garlands tied at each end swing in the middle. Painted: paint the roots yourself.",
       },
       {
         id: "stiffness", label: "Stiffness", min: 0.5, max: 3, step: 0.05, default: 1.2, format: "num", advanced: true,
@@ -2382,7 +2382,7 @@ export function zoneColor(zoneId: number) {
 }
 
 /**
- * A second paint inside the area, with the K tool (stored as `zone.tree`):
+ * A second paint inside the area, with the marking tool (stored as `zone.tree`):
  * Falling leaves' tree, the ground rain and snow land on. The setting that
  * turns it on, what the paint is called, and the note when painting turns it on.
  */

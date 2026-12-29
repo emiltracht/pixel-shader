@@ -395,70 +395,37 @@ function PictureValue({ p, zone, now, loopSeconds }: { p: ParamDef; zone: Zone; 
   );
 }
 
-/** Manual split: how to mark pieces, and how many are marked. */
+/** Manual split: mark the pieces, or clear the marks. */
 function ManualSplit({ zone, labelsVersion }: { zone: Zone; labelsVersion: number }) {
-  const tool = useStore((st) => st.tool);
   const marked = useMemo(() => {
-    const st = useStore.getState();
-    const ids = new Set<number>();
-    for (let i = 0; i < st.labels.length; i++) if ((st.labels[i] === zone.id || st.fx[zone.id]?.[i]) && st.pieces[i]) ids.add(st.pieces[i]);
-    return ids.size;
+    const { labels, fx, pieces } = useStore.getState();
+    return labels.some((l, i) => pieces[i] > 0 && (l === zone.id || !!fx[zone.id]?.[i]));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [labelsVersion, zone.id]);
-  const s = useStore.getState();
-  return (
-    <div className="border border-edge p-2.5">
-      <p className="text-mini leading-relaxed text-muted">
-        {marked === 0
-          ? "Draw a stroke across each piece with the piece tool. The rest of the zone grows out from your strokes along the outlines. Until you mark something, it splits automatically."
-          : `${marked} piece${marked === 1 ? "" : "s"} marked. Unmarked parts join the nearest piece along the outlines.`}
-      </p>
-      <div className="mt-2 flex flex-wrap gap-1.5">
-        <Button variant={tool === "pieces" ? "primary" : undefined} onClick={() => s.setTool(tool === "pieces" ? "view" : "pieces")} className="h-7 px-2.5 text-mini">
-          Mark pieces <Keys id="tool.pieces" />
-        </Button>
-        {marked > 0 && (
-          <Button variant="ghost" onClick={() => s.clearMarks(zone.id)} className="h-7 px-2.5 text-mini">
-            Clear marks
-          </Button>
-        )}
-      </div>
-    </div>
-  );
+  return <MarkButtons zone={zone} label="Mark pieces" clear="Clear the marked pieces" marked={marked} />;
 }
 
-/** Falling leaves, Painted tree (rain and snow, Painted ground; drip, ledges; wind, roots): how to paint it, and whether it's painted. */
+/** Falling leaves, Painted tree (rain and snow, Painted ground; drip, ledges; wind, roots): paint it, or clear it. */
 function PaintedTree({ zone }: { zone: Zone }) {
-  const tool = useStore((st) => st.tool);
-  const s = useStore.getState();
-  const painted = (zone.tree ?? []).some((p) => s.fx[zone.id]?.[p]);
+  const mask = useStore.getState().fx[zone.id];
   const what = markedPaint(zone.behaviour)?.what ?? "tree";
-  const rain = zone.behaviour === "rain";
+  return <MarkButtons zone={zone} label={`Paint the ${what}`} clear={`Clear the painted ${what}`} marked={(zone.tree ?? []).some((p) => mask?.[p])} />;
+}
+
+/** The button that turns the marking tool on and off, and Clear once something is marked. */
+function MarkButtons({ zone, label, clear, marked }: { zone: Zone; label: string; clear: string; marked: boolean }) {
+  const on = useStore((st) => st.tool === "pieces");
+  const s = useStore.getState();
   return (
-    <div className="border border-edge p-2.5">
-      {what !== "roots" && <p className="text-mini leading-relaxed text-muted">
-        {what === "ledges"
-          ? painted
-            ? "Drops form under what you painted along the top of the area and land on what you painted lower down, or the bottom of the area."
-            : "Paint the ledges where they meet the top of the area, and puddles lower down to land on, with the ledge tool. Until you do, drops form along the top of the area."
-          : what === "tree"
-          ? painted
-            ? "Leaves let go where you painted the tree, and fall through the rest of the area."
-            : "Paint over the tree inside the area with the tree tool. Until you do, leaves let go of the tree found by its colours."
-          : painted
-            ? `${rain ? "Drops land and splash" : "Flakes settle"} where you painted the ground, and fall through the rest of the area.`
-            : `Paint the ground inside the area with the ground tool. Until you do, ${rain ? "drops" : "flakes"} fall through the whole area.`}
-      </p>}
-      <div className={`${what === "roots" ? "" : "mt-2 "}flex flex-wrap gap-1.5`}>
-        <Button variant={tool === "pieces" ? "primary" : undefined} onClick={() => s.setTool(tool === "pieces" ? "view" : "pieces")} className="h-7 px-2.5 text-mini">
-          Paint the {what} <Keys id="tool.pieces" />
+    <div className="flex flex-wrap gap-1.5">
+      <Button variant={on ? "primary" : undefined} onClick={() => s.setTool(on ? "view" : "pieces")} className="h-7 px-2.5 text-mini">
+        {label}
+      </Button>
+      {marked && (
+        <Button variant="ghost" title={clear} onClick={() => s.clearMarks(zone.id)} className="h-7 px-2.5 text-mini">
+          Clear
         </Button>
-        {painted && (
-          <Button variant="ghost" onClick={() => s.clearMarks(zone.id)} className="h-7 px-2.5 text-mini">
-            Clear {what}
-          </Button>
-        )}
-      </div>
+      )}
     </div>
   );
 }

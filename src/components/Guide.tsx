@@ -227,7 +227,7 @@ export function Guide() {
                 ["Variation", "How differently the pieces behave. Zero moves them in lockstep."],
                 [
                   "Pieces & split",
-                  "Auto cuts along the art's outlines. Switch to Manual and mark the pieces yourself with K when you want a clump to move as one.",
+                  "Auto cuts along the art's outlines. Switch to Manual and mark the pieces yourself when you want a clump to move as one.",
                 ],
                 [
                   "Wave",
