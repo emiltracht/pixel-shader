@@ -672,6 +672,25 @@ part("every mode's settings", function()
   spr:close()
 end)
 
+-- What only a newer version knows would be lost once this one writes.
+part("an animation from a newer version", function()
+  local spr = app.open(EXPORTED)
+  app.sprite = spr
+  local source
+  for _, l in ipairs(spr.layers) do if l.properties("pixel-shader").project then source = l end end
+  local was = source.properties("pixel-shader").project
+  local history = #spr.layers
+  for name, to in pairs { ["a mode"] = was:gsub('"behaviour":"[%w]+"', '"behaviour":"fromthefuture"', 1), ["a revision"] = was:gsub('"defaults":%d+', '"defaults":9999', 1) } do
+    assert(to ~= was, name)
+    source.properties("pixel-shader").project = to
+    local n, windows = #W.alerts, #W.dialogs
+    commands.PixelShaderEditor.onclick()
+    check(name .. " it doesn't know isn't opened, and stays", #W.alerts == n + 1 and #W.dialogs == windows and #spr.layers == history and
+      source.properties("pixel-shader").project == to, W.alerts[#W.alerts] and table.concat(W.alerts[#W.alerts].text, " "))
+  end
+  spr:close()
+end)
+
 part("sprites it can't take", function()
   local spr = Sprite(16, 16, ColorMode.GRAY)
   app.sprite = spr

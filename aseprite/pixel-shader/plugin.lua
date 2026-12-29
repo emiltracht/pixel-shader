@@ -6,17 +6,24 @@ local M = {}
 local Link, Editor
 
 function init(plugin)
-  local function load(file) return dofile(app.fs.joinPath(plugin.path, file)) end
-  M.path = plugin.path
-  M.crypto = load("crypto.lua")
-  M.wire = load("wire.lua")
-  M.sprite = load("sprite.lua")
-  M.config = load("config.lua")
-  M.common = load("common.lua")(M)
-  M.ui = load("ui.lua")(load("icons.lua"))
-  M.canvas = load("canvas.lua")(M)
-  Link = load("link.lua")(M)
-  Editor = load("editor.lua")(M)
+  -- Another file of the extension. The built one is this file alone, with the
+  -- others in it as text (PACKED, scripts/build-extension.mjs), so replacing
+  -- it can't mix two versions. They keep their own paths as names: Aseprite
+  -- remembers by path what the user allowed.
+  function M.load(file)
+    local path = app.fs.joinPath(plugin.path, file)
+    if not PACKED then return dofile(path) end
+    return assert(load(PACKED[file], "@" .. path))()
+  end
+  M.crypto = M.load("crypto.lua")
+  M.wire = M.load("wire.lua")
+  M.sprite = M.load("sprite.lua")
+  M.config = M.load("config.lua")
+  M.common = M.load("common.lua")(M)
+  M.ui = M.load("ui.lua")(M.load("icons.lua"))
+  M.canvas = M.load("canvas.lua")(M)
+  Link = M.load("link.lua")(M)
+  Editor = M.load("editor.lua")(M)
 
   plugin:newCommand {
     id = "PixelShaderEditor",

@@ -18,15 +18,12 @@ export async function run() {
   const bin = findAseprite();
   const data = bin && [join(dirname(bin), "../Resources/data"), join(dirname(bin), "data"), join(dirname(bin), "../share/aseprite/data"), "/usr/share/aseprite/data"].find((d) => existsSync(join(d, "extensions/aseprite-theme/theme.xml")));
   if (!bin || !data) return { failed: false, out: "window: Aseprite not found, not checked\n" };
-  const { extensionFiles } = (await import(join(process.cwd(), "scripts/build-extension.mjs"))) as { extensionFiles: () => Map<string, Uint8Array> };
+  const { packedFiles } = (await import(join(process.cwd(), "scripts/build-extension.mjs"))) as { packedFiles: (config: string) => Map<string, Uint8Array> };
   const dir = mkdtempSync(join(tmpdir(), "ps-window-"));
   try {
     const ext = join(dir, "ext");
-    for (const [f, bytes] of extensionFiles()) {
-      mkdirSync(dirname(join(ext, f)), { recursive: true });
-      writeFileSync(join(ext, f), bytes);
-    }
-    writeFileSync(join(ext, "config.lua"), 'return { appUrl = "https://pixel-shader.com", relayUrl = "", version = "0.0.0" }');
+    mkdirSync(ext);
+    for (const [f, bytes] of packedFiles('return { appUrl = "https://pixel-shader.com", relayUrl = "", version = "0.0.0" }\n')) writeFileSync(join(ext, f), bytes);
     const sample = makeSampleDoc();
     const { w, h, data: px } = sample.image!;
     writeFileSync(join(dir, "exported.aseprite"), await writeAse(docToAse(sample, 1)));

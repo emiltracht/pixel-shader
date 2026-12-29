@@ -2,7 +2,7 @@ import { create } from "zustand";
 import { deleteTab, loadTab } from "../persist";
 import { useStore } from "../store";
 import { useArtNotice } from "../artFrames";
-import { docToProject, docToResult, hasOwnLayers, spriteToDoc, type CelAt, type CelInfo, type SpriteHeader } from "./convert";
+import { docToProject, docToResult, hasOwnLayers, isNewer, spriteToDoc, type CelAt, type CelInfo, type SpriteHeader } from "./convert";
 import { EXTENSION_URL, outdatedExtension } from "./extension";
 import { Channel, FROM_APP, FROM_ASEPRITE, decodeMessage, encodeMessage, fromBase64Url } from "./wire";
 import { count } from "../stats";
@@ -48,7 +48,7 @@ interface BridgeState {
   error: string | null;
   /** Last export finished at (for a short "Sent" confirmation). */
   sentAt: number;
-  /** The extension's version when an update is out, else null. */
+  /** The extension's version when it's too old for this app, else null. */
   outdated: string | null;
 }
 
@@ -400,7 +400,7 @@ async function takeLink(hash: URLSearchParams) {
     if (!tabId) cels = new Map();
     else if (resuming) cels = new Map(kept!.cels);
     saved = { ...link, tabId, spriteName: tabId ? kept!.spriteName : "", cels: [], extension: kept?.extension, fxLayers: kept?.fxLayers, layerMix: kept?.layerMix, written: kept?.written };
-    if (resuming) useBridge.setState({ outdated: outdatedExtension(saved.extension, __EXTENSION_VERSION__) });
+    if (resuming) useBridge.setState({ outdated: outdatedExtension(saved.extension) });
     persist();
   } else {
     try {
@@ -411,7 +411,7 @@ async function takeLink(hash: URLSearchParams) {
     if (!saved) return;
     cels = new Map(saved.cels ?? []);
     // The sprite isn't sent again after a reload: remember what came with it.
-    if (saved.tabId) useBridge.setState({ outdated: outdatedExtension(saved.extension, __EXTENSION_VERSION__) });
+    if (saved.tabId) useBridge.setState({ outdated: outdatedExtension(saved.extension) });
   }
   if (!saved.relay) {
     return useBridge.setState({ active: true, status: "error", error: "This copy of the app has no relay configured (VITE_RELAY_URL)." });
@@ -546,10 +546,14 @@ async function receiveSprite(head: SpriteHeader, blobs: Uint8Array[]) {
   const tabId = useBridge.getState().tabId;
   const live = tabId ? (tabId === s.activeTab ? s : s.tabState(tabId)) : undefined;
   if (live?.image) project = docToProject(live, cels);
+  // Exporting it from here would lose what this version doesn't know.
+  else if (isNewer(project)) {
+    return useBridge.setState({ status: "error", error: `This sprite was animated with a newer version of Pixel Shader. ${DESKTOP ? "Update the app" : "Reload this page"} to open it.` });
+  }
   const { doc, cels: fresh, notes } = spriteToDoc({ ...head, project }, blobs);
   cels = fresh;
   saved.extension = typeof head.extension === "string" ? head.extension : undefined;
-  const outdated = outdatedExtension(saved.extension, __EXTENSION_VERSION__);
+  const outdated = outdatedExtension(saved.extension);
   const wasOutdated = useBridge.getState().outdated;
   saved.fxLayers = head.fxLayers === true;
   saved.layerMix = head.layerMix === true;
@@ -568,7 +572,7 @@ async function receiveSprite(head: SpriteHeader, blobs: Uint8Array[]) {
   useBridge.setState({ tabId: saved.tabId, spriteName: doc.imageName, error: null, outdated });
   if (outdated && !wasOutdated) {
     useStore.getState().notify(
-      `Opened ${doc.imageName}. Your Aseprite extension is out of date (${outdated}; the new one is ${__EXTENSION_VERSION__}), so exports may be missing parts. Download it and double-click to install over the old one`,
+      `Opened ${doc.imageName}. Your Aseprite extension is too old (${outdated}; the new one is ${__EXTENSION_VERSION__}): it can lose parts of newer animations. Download the new one and double-click to install over the old one`,
       { label: "Download", run: downloadExtension },
     );
   } else useStore.getState().notify([`${live ? "Updated" : "Opened"} ${doc.imageName} from Aseprite`, ...notes].join(". "));

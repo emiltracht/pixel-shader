@@ -7,7 +7,7 @@ import { MAX_LAYER_PIXELS, MAX_PIXELS, blobToPixels, canvasToBlob, pixelsToCanva
 import { BEHAVIOURS, EFFECTS, getBehaviour, param, readsBelow } from "./engine/behaviours";
 import { COLOUR_SLOTS, SPEED_REF } from "./engine/util";
 import { packFx, splitFx, type FxMaps } from "./fx";
-import { sanitizeGraph, sanitizeSignals } from "./engine/sockets";
+import { isNodeType, sanitizeGraph, sanitizeSignals } from "./engine/sockets";
 import { MAX_ART_FRAMES, fitLoop, type ArtFrames } from "./artFrames";
 import type { PixelImage } from "./engine/types";
 
@@ -42,6 +42,23 @@ export function sanitize(zones: unknown, labels: Uint8Array, fx: FxMaps, from: U
   for (let i = 0; i < labels.length; i++) if (labels[i] && !ids.has(labels[i])) labels[i] = 0;
   for (const id of Object.keys(fx).map(Number)) if (!ids.has(id)) delete fx[id];
   return ok;
+}
+
+/**
+ * Whether a saved animation has something only a newer version knows: a mode
+ * or a node, or a revision (DEFAULT_CHANGES) after this one. `sanitize` drops
+ * those, so writing it back would lose them.
+ */
+export function madeByNewer(settings: unknown, zones: unknown[]): boolean {
+  const s = (settings ?? {}) as Partial<StoredSettings>;
+  if (Number(s.defaults) > DEFAULTS_REV) return true;
+  const known = new Set(BEHAVIOURS.map((b) => b.id as string));
+  const news = (graph: unknown) => {
+    const nodes = ((graph ?? {}) as { nodes?: unknown }).nodes;
+    return Array.isArray(nodes) && nodes.some((n) => !!n && typeof n.type === "string" && !isNodeType(n.type));
+  };
+  return (zones as Partial<Zone>[]).some((z) => !!z && ((typeof z.behaviour === "string" && !known.has(z.behaviour)) || news(z.graph))) ||
+    (Array.isArray(s.signals) && s.signals.some((g) => !!g && news(g.graph)));
 }
 
 const EASE_IDS = new Set(EASES.map((e) => e.id as string));

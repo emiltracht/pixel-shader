@@ -34,12 +34,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2 # and what it's compared with below
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
           cache: npm
       - run: npm ci
       - run: npx tsc --noEmit
+      # What main had before: a pull request is checked out merged into main, and main moves by merges.
+      - run: npm run check:extension -- HEAD^1
       - run: npm test
       # Not VERCEL_ENV=production, so open [[PLACEHOLDERS]] in the legal pages only warn here.
       - run: npm run build

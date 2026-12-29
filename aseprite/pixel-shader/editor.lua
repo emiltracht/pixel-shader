@@ -16,7 +16,7 @@ return function(M)
   local clock = os.clock
 
   local function load()
-    engine = engine or dofile(app.fs.joinPath(M.path, "engine.lua"))
+    engine = engine or M.load("engine.lua")
     return engine.api, engine.rt
   end
 
@@ -140,9 +140,15 @@ return function(M)
     if sprite.colorMode == ColorMode.GRAY then
       return app.alert { title = "Pixel Shader", text = { "Grayscale sprites aren't supported yet.", "Switch to RGB or Indexed (Sprite > Color Mode) and try again." } }
     end
+    local api, rt = load()
+    -- Writing one this version only knows a part of would lose the rest.
+    local saved = SP.savedProject(sprite)
+    if saved and api.newer(saved) then
+      return app.alert { title = "Pixel Shader", text = { "This sprite was animated with a newer version of Pixel Shader.",
+        "To change it here, update the extension from pixel-shader.com.", "Or run Edit > FX > Pixel Shader in Browser or App." } }
+    end
     if not U.takeEdits(sprite) then return end
     Editor.stop()
-    local api, rt = load()
 
     local session = { sprite = sprite }
     local S -- the engine's session

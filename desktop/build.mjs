@@ -21,7 +21,7 @@ run(["scripts/check-legal.mjs"]);
 run(["scripts/build-extension.mjs"]);
 if (process.argv.includes("--release")) {
   const zip = await JSZip.loadAsync(readFileSync(join(root, "public/pixel-shader.aseprite-extension")));
-  const config = await zip.file("config.lua").async("string");
+  const config = await zip.file("plugin.lua").async("string");
   const relay = config.match(/relayUrl = "([^"]*)"/)?.[1];
   const site = config.match(/appUrl = "([^"]*)"/)?.[1];
   if (!relay?.startsWith("https://") || !site?.startsWith("https://")) {
