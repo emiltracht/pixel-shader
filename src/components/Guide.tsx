@@ -7,7 +7,7 @@ import { Keys } from "../ui/keys";
 import type { ActionId } from "../shortcuts";
 import { CellGrid } from "../ui/grid";
 import { ChevronIcon } from "../ui/icons";
-import logo from "../assets/logo.png";
+import { GuideHeader } from "./GuideNav";
 import { LegalLinks } from "./LegalLinks";
 import { useShortcutList } from "./Overlays";
 import { Starfield } from "./Starfield";
@@ -40,16 +40,6 @@ const SECTIONS = [
   ["keys", "Shortcuts"],
 ] as const;
 
-/** Where the guide lives. The landing page opens it in place (see Welcome); guide.html serves direct visits. */
-export const GUIDE_PATH = "/guide.html";
-
-/** Link handler that opens the guide in place: the landing page swaps to it on the popstate. */
-export function openGuide(e: { preventDefault: () => void }) {
-  e.preventDefault();
-  history.pushState(history.state, "", GUIDE_PATH);
-  window.dispatchEvent(new PopStateEvent("popstate"));
-}
-
 /** guide.html: the guide on its own page, over the landing page's starfield. */
 export function GuidePage() {
   return (
@@ -63,26 +53,6 @@ export function GuidePage() {
         </footer>
       </div>
     </div>
-  );
-}
-
-/** Logo and the way back. With `onHome`, going back stays on the page (no reload). */
-export function GuideHeader({ onHome }: { onHome?: () => void }) {
-  const home = onHome
-    ? (e: { preventDefault: () => void }) => {
-        e.preventDefault();
-        onHome();
-      }
-    : undefined;
-  return (
-    <header className="mx-auto flex w-full max-w-[920px] items-center justify-between gap-4 px-4 pt-8 sm:px-8">
-      <a href="/" onClick={home} aria-label="Pixel Shader home">
-        <img src={logo} alt="Pixel Shader" className="pixelated" style={{ width: "auto", height: 20 }} />
-      </a>
-      <a href="/" onClick={home} className="text-small text-muted transition-colors hover:text-fg">
-        ← Open the app
-      </a>
-    </header>
   );
 }
 

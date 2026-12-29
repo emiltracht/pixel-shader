@@ -4,21 +4,6 @@ import { LegalLinks } from "./LegalLinks";
 import { Starfield } from "./Starfield";
 import { useStore } from "../store";
 
-/**
- * Phones and tablets: the editor needs a mouse or trackpad, so touch-only
- * devices get the landing page, gallery and guide, with this notice where the drop
- * field would be, instead of the app. A tablet with a trackpad or mouse
- * attached reports a fine pointer and gets the app.
- */
-export const touchOnly =
-  typeof matchMedia !== "undefined" && !matchMedia("(any-pointer: fine)").matches;
-
-/**
- * Phones: touch only, and too small for the canvas and its panels even folded.
- * Tablets get the editor (one finger paints, two pan and pinch-zoom).
- */
-export const phoneOnly = touchOnly && typeof screen !== "undefined" && Math.min(screen.width, screen.height) < 600;
-
 /** Below this width the editor doesn't fit, mouse or not, even with both panels folded to rails. */
 const narrowQuery = typeof matchMedia !== "undefined" ? matchMedia("(max-width: 639px)") : null;
 const onNarrow = (cb: () => void) => {
