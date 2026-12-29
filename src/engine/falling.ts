@@ -28,7 +28,10 @@ import { effectLag } from "./wave";
  *
  * Every leaf repeats once per base cycle (about 4 s), several at once on the
  * same track when a fall takes longer than that, so the loop is seamless and
- * a longer loop shows the same leaves at the same moments.
+ * a longer loop shows the same leaves at the same moments. Slow leaves would
+ * then line up, a few tracks full of copies, so each one is only in sight for
+ * a STRETCH of its way, coming near and going off again in the air, and more
+ * tracks fill the area.
  */
 /** The 8 directions, by math angle: 0° right, 45° up-right, … */
 const DIRS = [[1, 0], [1, -1], [0, -1], [-1, -1], [-1, 0], [-1, 1], [0, 1], [1, 1]] as const;
@@ -175,6 +178,9 @@ function paler(c: number, k: number) {
 /** How much of its pace along the way a leaf loses while it loops, on average (twice that at the top). */
 const LOOP_SLOW = 0.45;
 
+/** The longest a leaf is in sight, in cycles, when its whole way takes longer. */
+const STRETCH = 2;
+
 /** Rotations a leaf is drawn at, like hand-drawn turns of one sprite. */
 const ANGLES = 16;
 
@@ -266,7 +272,24 @@ export function renderFalling(
   // Leaves further back are slower, so they stay in sight longer.
   const meanSpeed = depth > 0 ? 0.3 * (1 + 0.3 * depth) + 0.35 * (1 - 0.1 * depth) + 0.35 * (1 - 0.5 * depth) : 1;
   const typical = Math.max(0.5, reachMean / (v * meanSpeed));
-  const tracks = clamp(Math.round((Math.max(1, Math.round(P("count"))) * T) / typical), 1, 4000);
+  // Slow leaves get a stretch of their way each, half of it at least on the
+  // way (so a little shorter on average), and as many more tracks as keeps the
+  // same number in sight.
+  let way = reachMean;
+  if (above) {
+    way = 0;
+    for (let j = 0; j < 32; j++) {
+      const x = x0 + hash(j, 1) * (x1 - x0), y = y0 + hash(j, 2) * (y1 - y0);
+      way += (exit(x, y, leafSize + flutter, -1) + exit(x, y, leafSize + flutter)) / 32;
+    }
+  }
+  const life = STRETCH * T, whole = way / (v * meanSpeed), cut = whole > life;
+  const more = cut ? whole / (life * (1 - life / (4 * whole))) : 1;
+  const tracks = clamp(Math.round(((Math.max(1, Math.round(P("count"))) * T) / typical) * more), 1, 4000);
+  // How many are in front and in the middle: further back they'd be in sight for longer.
+  const share = [0.3, 0.35, 0.35].map((s, l) => (cut ? s / ((1 + 0.3 * depth) * (1 - l / 2) + ((1 - 0.5 * depth) * l) / 2) : s));
+  const all = share[0] + share[1] + share[2];
+  const front = share[0] / all, middle = front + share[1] / all;
 
   const plot = (px: number, py: number, col: number, alpha: number) => {
     if (px < 0 || py < 0 || px >= w || py >= h) return;
@@ -280,7 +303,7 @@ export function renderFalling(
   // Back to front: the far layer first, so the near leaves pass in front.
   for (let layer = 2; layer >= 0; layer--) for (let i = 0; i < tracks; i++) {
     const r = (j: number) => hash(i, z.seed, j);
-    const mine = depth <= 0 ? 0 : r(3) < 0.3 ? 0 : r(3) < 0.65 ? 1 : 2;
+    const mine = depth <= 0 ? 0 : r(3) < front ? 0 : r(3) < middle ? 1 : 2;
     if (mine !== layer) continue;
     // 0 = front, 1 = the back-most layer: bigger and faster in front,
     // smaller, slower and paler behind.
@@ -322,6 +345,9 @@ export function renderFalling(
     const main = paler(colours === 1 ? pickedMain : colours === 2 ? f.dark : f.main[spot], pale);
     const shade = paler(colours === 1 ? pickedShade : colours === 2 ? f.darkShade : f.shade[spot], pale);
     const alpha = 1 - back * seeThrough * 0.8;
+    // The part of its way it's in sight for: from the start, to the end, or in between.
+    const trip = need / speed + LOOP_SLOW * ds;
+    const from = cut ? r(20) * trip - life / 2 : 0, to = cut && from + life < trip ? from + life : D;
     // With the wave, leaves let go in a sweep instead of at random moments.
     const lagAt = lag ? lag[clamp(sy, 0, h - 1) * w + clamp(sx, 0, w - 1)] : 0;
     const off = (r(10) * (1 - waveAmt) - lagAt) * T;
@@ -329,7 +355,7 @@ export function renderFalling(
     for (let c = Math.ceil((t - D - off) / T); c <= Math.floor((t - off) / T); c++) {
       const s0 = c * T + off;
       const a = t - s0;
-      if (a < 0 || a >= D) continue;
+      if (a < 0 || a >= D || a < from || a >= to) continue;
       if (gate && !gate(hash(i, ((c % k) + k) % k, z.seed + 91), s0 / loop, sx, sy)) continue;
       // Eases off the branch, then swings: lifting a little at each end.
       const ease = Math.min(1, a / 0.6);
@@ -364,7 +390,10 @@ export function renderFalling(
       }
       const X = snap(x), Y = snap(y);
       // Grows to full size as it comes off the branch.
-      const grow = above ? 1 : Math.min(1, Math.hypot(X - sx, Y - sy) / Math.max(2, len));
+      let grow = above ? 1 : Math.min(1, Math.hypot(X - sx, Y - sy) / Math.max(2, len));
+      // In the air it comes near and goes off again, over a second.
+      if (from > 0) grow = Math.min(grow, a - from);
+      if (to < D) grow = Math.min(grow, to - a);
       const L = Math.max(1, len * grow);
       const half = Math.max(0.5, (thick * grow / 2) * Math.max(0.35, Math.abs(face)));
       const col = face < 0 ? shade : main;
