@@ -688,6 +688,17 @@ part("an animation from a newer version", function()
     check(name .. " it doesn't know isn't opened, and stays", #W.alerts == n + 1 and #W.dialogs == windows and #spr.layers == history and
       source.properties("pixel-shader").project == to, W.alerts[#W.alerts] and table.concat(W.alerts[#W.alerts].text, " "))
   end
+  -- Undo in Aseprite brings one back while the window is open: writing leaves it.
+  local newer = was:gsub('"behaviour":"[%w]+"', '"behaviour":"fromthefuture"', 1)
+  source.properties("pixel-shader").project = was
+  local d = open()
+  settle()
+  source.properties("pixel-shader").project = newer
+  local n, layers = #W.alerts, #images(spr.layers)
+  d.widgets.write.onclick()
+  settle()
+  check("nor written over when undo brings it back", #W.alerts == n + 1 and source.properties("pixel-shader").project == newer and #images(spr.layers) == layers)
+  d.close()
   spr:close()
 end)
 

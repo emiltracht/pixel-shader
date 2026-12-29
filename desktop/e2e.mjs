@@ -817,10 +817,33 @@ if (!process.env.APP) {
     await s.message("hello");
     const project = B.docToProject(first.doc, first.cels).replace('"behaviour":"leaves"', '"behaviour":"fromthefuture"');
     s.send({ ...sprite(project), name: "e2e-newer" }, [sky, canopy]);
-    await until("the app to refuse it", async () => (await win.evaluate("document.body.innerText")).includes("animated with a newer version of Pixel Shader. Update the app to open it."));
+    await until("the app to refuse it", async () => (await win.evaluate("document.body.innerText")).includes("animated with a newer version of Pixel Shader. Update the app to change it."));
     assert.deepEqual(await tabs(), tabsBefore, "it opened all the same");
+    // One it knows opens as usual, and can be exported.
+    const known = { ...sprite(B.docToProject(first.doc, first.cels)), name: "e2e-newer" };
+    const opened = (what) => until(what, async () => (await win.evaluate("document.body.innerText")).includes(`${what} e2e-newer from Aseprite`));
+    s.send(known, [sky, canopy]);
+    await opened("Opened");
+    await written(s, "known");
+    // Sent again with a newer animation while its tab is open: that isn't exported over.
+    s.send({ ...sprite(project), name: "e2e-newer" }, [sky, canopy]);
+    await new Promise((r) => setTimeout(r, 500));
+    s.send({ t: "export", id: "over" });
+    await until("the export to be refused", () => s.received.some((m) => m.header.t === "unsent" && m.header.id === "over"));
+    s.send(known, [sky, canopy]);
+    await opened("Updated");
+    await written(s, "again");
+    // A tab a newer app kept: the sprite is asked for before anything is exported.
+    await new Promise((r) => setTimeout(r, 1500)); // autosaved
+    const hellos = count(s, "hello");
+    await win.evaluate(`(() => { const k = "pixel-shader:aseprite", v = JSON.parse(sessionStorage.getItem(k)); sessionStorage.setItem(k, JSON.stringify({ ...v, by: "9999.0.0" })); })()`);
+    await win.call("Page.reload");
+    await until("the link after a reload", () => count(s, "hello") > hellos);
+    assert.equal(s.received.filter((m) => m.header.t === "hello").at(-1).header.needSprite, true, "a tab from a newer app is trusted");
+    s.send(known, [sky, canopy]);
+    await opened("Updated");
     s.ws.close();
-    step("a sprite animated with a newer version isn't opened, and says to update the app");
+    step("a sprite animated with a newer version isn't opened or exported over, and says to update the app");
   }
   const drops = await openHere("e2e-drops");
   const dropsTab = await front();

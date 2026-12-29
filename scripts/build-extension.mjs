@@ -27,12 +27,13 @@ function iconsLua() {
   return `return {\n${rows.join("\n")}\n}\n`;
 }
 
-/** Every file of the extension but config.lua, by its path in it. */
+/** Every file of the extension but config.lua, by its path in it: the same from a checkout with Windows line endings. */
 export function extensionFiles() {
   const files = new Map();
-  for (const f of readdirSync(src)) if (f !== "config.lua") files.set(f, readFileSync(join(src, f)));
-  files.set("engine.lua", Buffer.from(compileLua("src/native/index.ts").code));
-  files.set("icons.lua", Buffer.from(iconsLua()));
+  const set = (f, text) => files.set(f, Buffer.from(text.replaceAll("\r\n", "\n")));
+  for (const f of readdirSync(src).sort()) if (f !== "config.lua") set(f, readFileSync(join(src, f), "utf8"));
+  set("engine.lua", compileLua("src/native/index.ts").code);
+  set("icons.lua", iconsLua());
   return files;
 }
 

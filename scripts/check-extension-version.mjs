@@ -4,6 +4,7 @@
 //
 //   npm run check:extension            against origin/main
 //   npm run check:extension -- HEAD^1  against another commit
+import JSZip from "jszip";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -36,9 +37,16 @@ if (compare(now, was) > 0) {
   try {
     execFileSync("tar", ["-x", "-C", dir], { input: git(["archive", base]) });
     symlinkSync(join(root, "node_modules"), join(dir, "node_modules"));
-    const files = async (at) => (await import(pathToFileURL(join(at, "scripts/build-extension.mjs")).href)).extensionFiles();
-    const [a, b] = [await files(dir), await files(root)];
-    const changed = [...new Set([...a.keys(), ...b.keys()])].filter((f) => !a.has(f) || !b.has(f) || !Buffer.from(a.get(f)).equals(Buffer.from(b.get(f))));
+    // What people install, for the same site and relay.
+    const env = { VERCEL_ENV: "", VITE_APP_URL: "https://app.invalid", VITE_RELAY_URL: "https://relay.invalid" };
+    const files = async (at, name) => {
+      const out = join(dir, name);
+      await (await import(pathToFileURL(join(at, "scripts/build-extension.mjs")).href)).buildExtension(out, env);
+      const { files } = await JSZip.loadAsync(readFileSync(out));
+      return new Map(await Promise.all(Object.values(files).map(async (f) => [f.name, await f.async("string")])));
+    };
+    const [a, b] = [await files(dir, "was.zip"), await files(root, "now.zip")];
+    const changed = [...new Set([...a.keys(), ...b.keys()])].filter((f) => a.get(f) !== b.get(f));
     if (changed.length) {
       console.error(`The extension changed (${changed.join(", ")}) but is still ${now}. Raise "version" in ${PACKAGE}.`);
       process.exitCode = 1;
