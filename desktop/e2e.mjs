@@ -284,11 +284,12 @@ const closeTab = async (id) => {
   await evaluate(`document.querySelector('[role="tab"][data-tab="${id}"] button[aria-label^="Close"]').click()`);
   await until("the tab to close", async () => !(await tabIdsNow()).includes(id));
 };
-// Two sprites at once: the second waits until the first is here.
-const [oneOf, twoOf] = [await aseprite(), await aseprite()];
-oneOf.handOver(true);
-twoOf.handOver(true);
-await oneOf.message("hello");
+// Two sprites at once: the second waits until the first is here. Each comes over its own
+// connection, so either can be first.
+const both = [await aseprite(), await aseprite()];
+for (const s of both) s.handOver(true);
+const oneOf = await until("a hello to one of them", () => both.find((s) => s.received.some((m) => m.header.t === "hello")));
+const twoOf = both.find((s) => s !== oneOf);
 await new Promise((r) => setTimeout(r, 1000));
 assert.equal(twoOf.received.length, 0, "the second took over before the first one's sprite came");
 oneOf.send({ ...sprite(null), name: "e2e-one-of" }, [sky, canopy]);
