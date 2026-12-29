@@ -13,6 +13,8 @@ import type { BehaviourDef, ParamDef } from "./engine/behaviours";
 
 export type Values = Record<string, number>;
 export type Spot = [x: number, y: number];
+/** How far something has drifted, and the length of its way there. */
+export type Gone = [x: number, y: number, far: number];
 
 export interface Pen {
   /** Art pixels: `w`×`h` of them from (x, y), counted from the picture's origin. */
@@ -39,7 +41,10 @@ export interface Picture {
   move(v: Values, x: number, y: number, snap: boolean): Values;
   /** An arrow key: one step right (or left), up (or down). */
   key(v: Values, right: number, up: number, snap: boolean): Values;
-  draw(v: Values, c: number, pen: Pen): void;
+  /** What drifts through it, in screen pixels a second: for a mode whose settings are a direction and a speed. */
+  flow?(v: Values): Spot;
+  /** `gone`: how far that has drifted so far, so a new direction or speed carries on from where things are. */
+  draw(v: Values, c: number, pen: Pen, gone?: Gone): void;
 }
 
 export const PICTURE_HEIGHT = 150;
@@ -251,7 +256,7 @@ function streak({ W, get, def }: Ctx): Picture {
 /** How far the handle stands from the middle when all it says is which way. */
 const REACH = 62;
 /** A direction, with a second setting `far` as the distance when there is one: drawn by `paint`. */
-function aim({ W, def }: Ctx, far: { id: string; from: number; bend?: number } | null, c: number, paint: (v: Values, pen: Pen, o: Spot) => void): Picture {
+function aim({ W, def }: Ctx, far: { id: string; from: number; bend?: number } | null, c: number, paint: (v: Values, pen: Pen, o: Spot, gone: Gone) => void): Picture {
   const o: Spot = [W / 2, H / 2];
   const P = far && def(far.id);
   const f = (v: number) => far!.from + (REACH - far!.from) * ((v - P!.min) / (P!.max - P!.min)) ** (far!.bend ?? 1);
@@ -272,7 +277,7 @@ function aim({ W, def }: Ctx, far: { id: string; from: number; bend?: number } |
       if (!far) return { direction: turned(v.direction, right ? -right : up, snap) };
       return { direction: right ? turned(v.direction, -right, snap) : v.direction, [far.id]: fit(P!, v[far.id] + up * P!.step) };
     },
-    draw: (v, _, pen) => paint(v, pen, o),
+    draw: (v, _, pen, gone = [0, 0, 0]) => paint(v, pen, o, gone),
   };
 }
 /** Dots from the middle to the handle: the way it goes, and how far. */
@@ -526,6 +531,8 @@ function lamp({ W, def }: Ctx, high: boolean, shadow: boolean): Picture {
 
 const CLUMP = ["..##....", ".####.#.", "#######.", ".#######", "########", ".######.", "..##.##."];
 const CLOUD = ["...###....", "..#####...", ".#######..", "##########", "##########"];
+/** A small leaf, tipping over. */
+const TIPS = [["##.", ".##"], ["...", "###"], [".##", "##."], [".#.", ".#."]];
 const BLOCK = ["######", "######", "######", "######", "######"];
 
 /**
@@ -536,12 +543,6 @@ export function pictureOf(mode: BehaviourDef, get: (id: string) => number, shown
   const def = (id: string) => mode.params.find((p) => p.id === id)!;
   const ctx: Ctx = { W, get, def };
   const all = (...ids: string[]) => ids.every((id) => mode.params.some((p) => p.id === id) && shown(id));
-  const scatter = (n: number, draw: (x: number, y: number, i: number) => void) => {
-    for (let i = 0; i < n; i++) {
-      const x = chance(i, 1) * W, y = chance(i, 2) * H;
-      if (Math.hypot(x - W / 2, y - H / 2) > 20) draw(x, y, i);
-    }
-  };
   switch (mode.id) {
     case "wave": {
       const a = wrap(get("direction"));
@@ -559,12 +560,30 @@ export function pictureOf(mode: BehaviourDef, get: (id: string) => number, shown
       }) : null;
     case "snow": case "falling": {
       if (!all("direction", "fall")) return null;
-      const pic: Picture = aim(ctx, { id: "fall", from: 14, bend: 0.6 }, 6, (v, pen, o) => {
-        scatter(get("count"), (x, y, i) => pen.rect(Math.round(x), Math.round(y), 3 + (i % 3), 3 + (i % 3), FAR[2 - (i % 3)]));
+      const flow = (v: Values): Spot => {
+        const q = way(v.direction);
+        return [q.u * v.fall * 3, q.v * v.fall * 3];
+      };
+      const pic: Picture = aim(ctx, { id: "fall", from: 14, bend: 0.6 }, 6, (v, pen, o, gone) => {
+        const [fx, fy] = flow(v), pace = Math.hypot(fx, fy), M = 30, leaf = mode.id === "falling";
+        const round = (n: number, size: number) => ((((n + M) % (size + 2 * M)) + size + 2 * M) % (size + 2 * M)) - M;
+        // Bigger, brighter and faster in front, as in the art. The furthest first.
+        for (const layer of [0, 1, 2]) for (let i = 2 - layer; i < Math.min(90, 12 + get("count")); i += 3) {
+          const k = [0.5, 0.75, 1][layer], u = leaf ? [2, 2, 3][layer] : 1, size = leaf ? u * 3 : 3 + layer, color = [FAR[1], FAR[0], DEEP][layer];
+          // Across the way it goes, it swings a little.
+          const swing = Math.sin(gone[2] * 0.05 * k + i * 2.4) * (leaf ? 6 : 3);
+          const x = Math.round(round(chance(i, 1) * W + gone[0] * k - (fy / (pace || 1)) * swing, W)), y = Math.round(round(chance(i, 2) * H + gone[1] * k + (fx / (pace || 1)) * swing, H));
+          // Behind it, a tail as long as it's fast.
+          const tail = pace * k * 0.16;
+          for (let r = size; r < size / 2 + tail; r += 4) pen.rect(Math.round(x + size / 2 - (fx / pace) * r) - 1, Math.round(y + size / 2 - (fy / pace) * r) - 1, 2, 2, FAR[layer ? 1 : 2]);
+          if (!leaf) pen.rect(x, y, size, size, color);
+          // A leaf tips over as it goes.
+          else TIPS[Math.floor(gone[2] * k * 0.045 + i) % 4].forEach((row, b) => [...row].forEach((s, a) => s === "#" && pen.rect(x + a * u, y + b * u, u, u, color)));
+        }
         pen.rect(o[0] - 3, o[1] - 3, 6, 6, MINT);
         trail(v, pen, o, pic.hold(v));
       });
-      return pic;
+      return { ...pic, flow };
     }
     case "particles": {
       if (!all("direction", "travel")) return null;

@@ -137,6 +137,27 @@ export async function run() {
     check(!gap, `lines stay in one piece, however steep (${gap})`);
     check(!keys, `arrow keys stay in range (${keys})`);
     check(with_.length === 25 && states > 10000, `25 modes have a picture (${with_.length}: ${with_.join(" ")}; ${states} states)`);
+    // Not only the handle: what's drawn around it follows both settings too, moving or not.
+    let still = "", wrong = "";
+    for (const id of ["rain", "snow", "falling", "particles"]) {
+      const def = BEHAVIOURS.find((b) => b.id === id)!, base: Values = Object.fromEntries(def.params.map((p) => [p.id, p.default]));
+      const pic = pictureOf(def, (k) => base[k], () => true, 300)!, v: Values = Object.fromEntries(pic.params.map((k) => [k, base[k]]));
+      const around = (v: Values, gone?: [number, number, number]) => {
+        const out: string[] = [], [hx, hy] = pic.hold(v);
+        const put = (x: number, y: number, ...rest: unknown[]) => void (Math.hypot(x - 150, y - 75) > Math.hypot(hx - 150, hy - 75) * 0.2 && out.push([x, y, ...rest].join()));
+        pic.draw(v, pic.zoom(v), { rect: (x, y, w, h, c) => c !== "#0fe69e" && put(x, y, w, h, c), cell: (x, y, c) => c !== "#0fe69e" && put(150 + x, 75 + y, c) }, gone);
+        return out.join("|");
+      };
+      for (const k of pic.params) {
+        const p = def.params.find((q) => q.id === k)!;
+        if (around(v) === around({ ...v, [k]: v[k] === p.max ? p.min : p.kind === "angle" ? v[k] + 40 : p.max })) still += ` ${id}.${k}`;
+      }
+      if (!pic.flow) continue;
+      const slow = pic.flow({ direction: 0, fall: 5 }), fast = pic.flow({ direction: 0, fall: 20 }), up = pic.flow({ direction: 90, fall: 5 });
+      if (!(slow[0] > 0 && Math.abs(slow[1]) < 1e-9 && fast[0] > slow[0] * 3.9 && up[1] < 0 && around(v, [40, 0, 40]) !== around(v))) wrong += ` ${id}`;
+    }
+    check(!still, `the whole picture follows its settings (${still} only moves the handle)`);
+    check(!wrong, `what drifts goes the way it's pointed, as fast as it's set (${wrong})`);
     check(snapAngle(355) === 0 && snapAngle(292) === 297 && Math.abs(exact(297) - 296.565) < 1e-9 && exact(100) === 100, "Shift lands on clean angles");
     check(turned(359, 1, false) === 0 && turned(0, -1, true) === 333 && turned(100, 1, true) === 117, "arrow keys turn an angle all the way round");
     report("settings: dragging a picture is exact and reversible");

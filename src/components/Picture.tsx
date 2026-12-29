@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef } from "react";
 import { param, type BehaviourDef } from "../engine/behaviours";
 import type { Zone } from "../engine/types";
-import { CLEAN, PICTURE_HEIGHT, exact, type Pen, type Picture, type Spot, type Values } from "../pictures";
+import { CLEAN, PICTURE_HEIGHT, exact, type Gone, type Pen, type Picture, type Spot, type Values } from "../pictures";
 import { useStore } from "../store";
 
 const H = PICTURE_HEIGHT;
@@ -30,7 +30,9 @@ export function ZonePicture({ zone, now, def, picture, width }: { zone: Zone; no
     shift: boolean;
     over: boolean;
     drag: { id: number; tag: string; off: Spot; start: Spot; last: Spot; was: Pick<Zone, "params" | "keys"> } | null;
-  }>({ c: 0, raf: 0, shift: false, over: false, drag: null });
+    /** How far what drifts through it has come. */
+    gone: Gone;
+  }>({ c: 0, raf: 0, shift: false, over: false, drag: null, gone: [0, 0, 0] });
 
   const paint = () => {
     const el = canvas.current, x = el?.getContext("2d");
@@ -78,7 +80,7 @@ export function ZonePicture({ zone, now, def, picture, width }: { zone: Zone; no
         x.fillRect(l, t, snap(ox + (a + w) * c) - l, snap(oy + (b + h) * c) - t);
       },
     };
-    pic.draw(v, c, pen);
+    pic.draw(v, c, pen, live.current.gone);
     // The handle: a corner bracket on each side of it.
     const size = Math.round(pic.true && c < 14 ? Math.max(c, 6) + 8 : 14), left = Math.round(mark[0] - size / 2), top = Math.round(mark[1] - size / 2);
     for (const i of [0, 1]) for (const j of [0, 1]) {
@@ -108,6 +110,24 @@ export function ZonePicture({ zone, now, def, picture, width }: { zone: Zone; no
     }
   };
   useLayoutEffect(draw);
+
+  // What drifts, drifts while the preview plays: each frame adds to where it was, so it turns with the handle.
+  const drifts = !!picture.flow, playing = useStore((s) => s.playing);
+  useEffect(() => {
+    if (!drifts || !playing || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    let raf = 0, last = performance.now();
+    const tick = (t: number) => {
+      const { picture: pic, v } = at.current, l = live.current, [x, y] = pic.flow?.(v) ?? [0, 0];
+      const dt = Math.min(0.05, Math.max(0, t - last) / 1000);
+      last = t;
+      l.gone = [l.gone[0] + x * dt, l.gone[1] + y * dt, l.gone[2] + Math.hypot(x, y) * dt];
+      paint();
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [drifts, playing]);
 
   const put = (next: Values, tag: string) => {
     const { zone, v } = at.current;
