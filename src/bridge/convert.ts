@@ -1,7 +1,7 @@
 import { BLEND_MODES, isBlendMode, type BlendMode } from "../engine/blend";
 import type { PixelImage, Zone } from "../engine/types";
 import { frameCount } from "../engine/types";
-import { flattenGroup, hasMotion, indexLayers, isGroup, isInside, mergedParent, orderTree, type LayerInfo } from "../layers";
+import { fade, flattenGroup, hasMotion, indexLayers, isGroup, isInside, isPlain, mergedParent, opacityOf, orderTree, type LayerInfo } from "../layers";
 import { packedFx, rle, sanitize, sanitizeSettings, storedSettings, unpackedFx, unrle, upgradeOf, type StoredSettings } from "../persist";
 import type { FxMaps } from "../fx";
 import { belowOf, exportFrames, insideOf, lightScene, moves, underOf } from "../runtime";
@@ -52,7 +52,12 @@ export interface SpriteLayer {
    * How the app itself mixes it, apart from its pixels (a file the app
    * exported, opened from disk; the extension never sends this).
    */
-  mix?: { blend: BlendMode; opacity: number };
+  mix?: Mix;
+}
+
+interface Mix {
+  blend: BlendMode;
+  opacity: number;
 }
 
 /** A cel as the extension sends it (no pixels: nothing on that frame). */
@@ -77,6 +82,8 @@ export interface SpriteHeader {
   extension?: string;
   /** The extension writes `fx` frames as layers of their own (0.2.0 on); older ones would drop them. */
   fxLayers?: boolean;
+  /** The extension gives an animated layer the blend mode and opacity sent with it (0.9.3 on). */
+  layerMix?: boolean;
   /** How long each frame shows, in ms (0.6.0 on): with layers' `frames`, the art animated by hand. */
   durations?: number[];
   /** How many frames are the drawing, as the last export noted (the frames after them repeat it). */
@@ -166,6 +173,8 @@ interface BridgeProject {
     x?: number;
     y?: number;
     hash?: number;
+    /** Its blend mode and opacity as set in the app (the file's layer stays as it was), and the blend mode the file had then. */
+    mix?: Mix & { was: BlendMode };
   }[];
   /** The app's tree then: groups made in the app are put back from it. */
   tree?: TreeEntry[];
@@ -240,8 +249,27 @@ function restoreGroups(infos: LayerInfo[], tree: TreeEntry[]): LayerInfo[] {
   return out;
 }
 
-/** Cel pixels and where they were, per layer id, for the next export. */
-export type CelInfo = Map<string, { x: number; y: number; hash: number }>;
+/** A layer as it is in the file: its cel's pixels and where they were (absent: no cel), and its blend mode. */
+export interface CelAt {
+  x?: number;
+  y?: number;
+  hash?: number;
+  blend?: BlendMode;
+}
+
+/** Layers as they were in the file, by id, for the next export. */
+export type CelInfo = Map<string, CelAt>;
+
+/**
+ * A layer's blend mode and opacity when they aren't the file's: set in the
+ * app, or saved from there. The file's opacity is in the pixels, and a group
+ * mixes plainly there.
+ */
+function ownMix(info: LayerInfo, cels: CelInfo): (Mix & { was: BlendMode }) | null {
+  const blend = info.blend ?? "normal", opacity = opacityOf(info);
+  const was = isGroup(info) ? "normal" : cels.get(info.id)?.blend ?? blend;
+  return blend !== was || opacity < 255 ? { blend, opacity, was } : null;
+}
 
 export function celHash(img: PixelImage) {
   let h = 0x811c9dc5 ^ img.w ^ (img.h << 16);
@@ -318,6 +346,8 @@ export function spriteToDoc(head: SpriteHeader, blobs: Uint8Array[]): { doc: Doc
     }
     infos.push(info);
     if (l.group) continue;
+    const at: CelAt = { blend: BLEND_MODES[l.blend]?.id ?? "normal" };
+    cels.set(id, at);
     /** A cel on a full canvas, with layer and cel opacity baked in. */
     const place = (c: SpriteCel) => {
       const data = new Uint32Array(n);
@@ -343,7 +373,11 @@ export function spriteToDoc(head: SpriteHeader, blobs: Uint8Array[]): { doc: Doc
       return { data, cel };
     };
     const first = place({ ...l, celOpacity: l.celOpacity });
-    if (first.cel) cels.set(id, { x: l.x, y: l.y, hash: celHash(first.cel) });
+    if (first.cel) {
+      at.x = l.x;
+      at.y = l.y;
+      at.hash = celHash(first.cel);
+    }
     const image = { w, h, data: first.data };
     images.set(id, image);
     if (!tooMany && Array.isArray(l.frames) && Array.isArray(head.durations) && l.frames.length === head.durations.length) {
@@ -386,6 +420,16 @@ export function spriteToDoc(head: SpriteHeader, blobs: Uint8Array[]): { doc: Doc
   // mode existed, or inside a group animated as one) keeps them and plays
   // frame 1 as it did then.
   const allBy = indexLayers(all);
+  // Blend modes and opacities set in the app. One changed in Aseprite since is as it is there.
+  for (const info of all) {
+    const mix = saved.get(info.id)?.mix;
+    if (!mix) continue;
+    const file = isGroup(info) ? "normal" : cels.get(info.id)?.blend;
+    if (isBlendMode(mix.blend) && mix.was === file) info.blend = mix.blend;
+    if (!(mix.opacity >= 0 && mix.opacity < 255)) continue;
+    // A layer the app exported to a file has an opacity of its own there; a group's is only noted.
+    info.opacity = Math.round(isGroup(info) ? mix.opacity : (mix.opacity * opacityOf(info)) / 255);
+  }
   if (art) {
     const kept = Object.keys(art.cels).filter((id) => {
       const info = allBy.get(id);
@@ -423,8 +467,8 @@ export function spriteToDoc(head: SpriteHeader, blobs: Uint8Array[]): { doc: Doc
       const now = cels.get(info.id);
       let dx = 0, dy = 0;
       if (now && s.hash === now.hash && Number.isFinite(s.x) && Number.isFinite(s.y)) {
-        dx = now.x - s.x!;
-        dy = now.y - s.y!;
+        dx = now.x! - s.x!;
+        dy = now.y! - s.y!;
         if (dx || dy) moved++;
       }
       labels = moveMap(unrle(s.labels, n0), w0, h0, w, h, dx, dy);
@@ -493,7 +537,7 @@ function allData(doc: Doc): Map<string, LayerData> {
 /**
  * The document's animation, for `spriteToDoc` to bring back. `whole`: the
  * file it goes in has every layer and group itself (see docToAse), so there's
- * no tree to put back.
+ * no tree to put back, and its layers have their blend mode and opacity.
  */
 export function docToProject(doc: Doc, cels: CelInfo, whole = false): string {
   const img = doc.image!;
@@ -513,7 +557,8 @@ export function docToProject(doc: Doc, cels: CelInfo, whole = false): string {
     const info = by.get(id);
     if (!info) continue;
     const merged = isGroup(info) && !!info.merged;
-    if (!d.zones.length && !merged) continue;
+    const mix = whole && !isGroup(info) ? null : ownMix(info, cels);
+    if (!d.zones.length && !merged && !mix) continue;
     const cel = cels.get(id);
     project.layers.push({
       uid: uids.get(id)!,
@@ -522,7 +567,8 @@ export function docToProject(doc: Doc, cels: CelInfo, whole = false): string {
       labels: rle(d.labels),
       ...packedFx(d.fx, img.w * img.h, rle),
       pieces: rle(d.pieces),
-      ...(cel ? { x: cel.x, y: cel.y, hash: cel.hash } : {}),
+      ...(cel?.hash !== undefined ? { x: cel.x, y: cel.y, hash: cel.hash } : {}),
+      ...(mix ? { mix } : {}),
     });
   }
   return JSON.stringify(project);
@@ -544,8 +590,9 @@ export interface ResultHeader {
    * uid → frames. A group listed here was animated as one layer. `fx`: its
    * effects, for a layer of their own right above it (see `exportFrames`).
    * `keep`: art animated by hand, which stays as drawn (`frames` is empty).
+   * `blend` (as in SpriteLayer) and `opacity`: how the layer mixes in the app.
    */
-  layers: { uid: string; frames: FrameOut[]; fx?: FrameOut[]; keep?: boolean }[];
+  layers: { uid: string; frames: FrameOut[]; fx?: FrameOut[]; keep?: boolean; blend?: number; opacity?: number }[];
   /**
    * Art animated by hand: how many frames of the file one pass of it is.
    * Those frames keep their lengths and are repeated to fill the loop;
@@ -557,9 +604,11 @@ export interface ResultHeader {
 /**
  * Render every animated layer on its own, cropped, as PNGs. With `fxLayers`
  * (the extension can write them), effects come apart as `fx` frames;
- * otherwise they stay in the layer.
+ * otherwise they stay in the layer. A layer whose blend mode or opacity was
+ * set in the app is sent too, even when it's still; without `layerMix` its
+ * opacity goes in the pixels, and its blend mode stays the file's.
  */
-export function docToResult(doc: Doc, labelsVersion: number, cels: CelInfo, opts: { fxLayers?: boolean } = {}): { header: ResultHeader; blobs: Uint8Array[] } {
+export function docToResult(doc: Doc, labelsVersion: number, cels: CelInfo, opts: Writes = {}): { header: ResultHeader; blobs: Uint8Array[] } {
   const { header, frames } = resultOf(doc, labelsVersion, cels, opts, rlePixels, sameNumbers);
   return { header, blobs: frames };
 }
@@ -569,8 +618,11 @@ export function docToResult(doc: Doc, labelsVersion: number, cels: CelInfo, opts
  * are left as they are (their pixels' bytes), `header`'s `rle` counting them.
  */
 export function docToPixels(doc: Doc, labelsVersion: number, cels: CelInfo): { header: ResultHeader; frames: ArrayBufferLike[] } {
-  return resultOf(doc, labelsVersion, cels, { fxLayers: true }, (crop) => crop.buffer, (a, b) => sameNumbers(new Uint32Array(a), new Uint32Array(b)));
+  return resultOf(doc, labelsVersion, cels, { fxLayers: true, layerMix: true }, (crop) => crop.buffer, (a, b) => sameNumbers(new Uint32Array(a), new Uint32Array(b)));
 }
+
+/** What the extension can write (as it says in SpriteHeader). */
+type Writes = Pick<SpriteHeader, "fxLayers" | "layerMix">;
 
 function sameNumbers(a: Uint8Array | Uint32Array, b: Uint8Array | Uint32Array) {
   if (a.length !== b.length) return false;
@@ -620,7 +672,7 @@ function encoder<T>(w: number, h: number, pack: (crop: Uint32Array) => T, equal:
 }
 
 function resultOf<T>(
-  doc: Doc, labelsVersion: number, cels: CelInfo, opts: { fxLayers?: boolean },
+  doc: Doc, labelsVersion: number, cels: CelInfo, opts: Writes,
   pack: (crop: Uint32Array) => T, equal: (a: T, b: T) => boolean,
 ): { header: ResultHeader; frames: T[] } {
   const img = doc.image!;
@@ -646,24 +698,32 @@ function resultOf<T>(
     if ((isGroup(info) && !info.merged) || mergedParent(by, info)) continue;
     const d = data.get(info.id);
     const inside = insideOf(doc, labelsVersion, info);
-    if (!d || !(hasMotion(d) || inside?.some(moves))) continue;
+    const mix = ownMix(info, cels), opacity = opacityOf(info);
+    // Its own layer in the file stays as it is, so one that mixes another way plays on a copy.
+    const remixed = !!mix && (opacity < 255 || !!opts.layerMix);
+    if (!d || !(hasMotion(d) || inside?.some(moves) || remixed)) continue;
     const version = info.id === doc.activeLayer ? labelsVersion : d.version;
-    const hand = doc.art?.cels[info.id];
+    const hand = doc.art?.cels[info.id], keep = !!hand && !remixed;
+    const bake = opacity < 255 && !opts.layerMix ? new Uint32Array(w * h) : null;
     const art = encoder(w, h, pack, equal), fx = encoder(w, h, pack, equal);
     let next = 0;
-    const lifted = exportFrames(d, version, doc.settings, !!opts.fxLayers && (info.blend ?? "normal") === "normal", scene, hand, inside, (f, a, o) => {
+    const lifted = exportFrames(d, version, doc.settings, keep || (!!opts.fxLayers && isPlain(info)), scene, hand, inside, (f, a, o) => {
       for (; starts[next] === f; next++) {
-        if (!hand) art.add(a);
+        if (bake) for (let i = 0; i < a.length; i++) bake[i] = fade(a[i], opacity);
+        if (!keep) art.add(bake ?? a);
         if (o) fx.add(o);
       }
     }, underOf(doc, labelsVersion, info, d, inside), { info, below: belowOf(doc, labelsVersion, info) }).fx;
-    if (hand) {
+    if (keep) {
       // The drawing stays as it is in the file: only its effects go in, one per frame of it.
       if (lifted) layers.push({ uid: uids.get(info.id)!, frames: [], fx: counted(fx), keep: true });
       continue;
     }
     const plain = counted(art);
-    layers.push({ uid: uids.get(info.id)!, frames: plain, ...(lifted ? { fx: counted(fx) } : {}) });
+    layers.push({
+      uid: uids.get(info.id)!, frames: plain, ...(lifted ? { fx: counted(fx) } : {}),
+      ...(opts.layerMix ? { blend: Math.max(0, BLEND_MODES.findIndex((m) => m.id === info.blend)), opacity } : {}),
+    });
   }
   const header: ResultHeader = {
     t: "result",

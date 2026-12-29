@@ -27,7 +27,8 @@ import { aseToDoc, docToProject, docToResult, spriteToDoc, type SpriteHeader } f
 import { parseAse } from "../src/ase";
 import { defaultParams } from "../src/engine/behaviours";
 import { outdatedExtension } from "../src/bridge/extension";
-import { exportFrames } from "../src/runtime";
+import { BLEND_MODES, composite } from "../src/engine/blend";
+import { exportFrames, renderAllFrames } from "../src/runtime";
 import { rleMap, sanitizeGraph, unrleMap, type SceneSignal, type ZoneGraph } from "../src/engine/sockets";
 
 const root = process.cwd();
@@ -259,6 +260,84 @@ const { check, report, result } = groupedChecks();
   const elsewhere = spriteToDoc({ ...movedHead, layers: [movedHead.layers[0], movedHead.layers[1], movedHead.layers[2]] }, movedBlobs).doc;
   check(!elsewhere.layers.some((l) => l.name === "Clouds"), "a layer moved in Aseprite since stays where it is now");
   report("merged groups round-trip with stable identity");
+  // Blend modes and opacities set in the app: what plays in Aseprite is the preview, and they come back.
+  for (const what of ["layers", "a group animated as one", "art animated by hand"] as const) {
+    const [h, b] = head(4, null);
+    h.layers[1].blend = 2; // Screen in the file; its opacity there is in the pixels
+    h.layers[1].opacity = 200;
+    if (what === "art animated by hand") {
+      h.durations = [250, 250];
+      h.layers[1].frames = [{ x: 4, y: 4, w: canopyW, h: canopyH, pixels: 1 }, { x: 5, y: 4, w: canopyW, h: canopyH, pixels: 1 }];
+    }
+    const opened = spriteToDoc(h, b), m = opened.doc;
+    const layer = (name: string) => m.layers.find((l) => l.name === name)!;
+    const dataOf = (id: string) => (id === m.activeLayer ? m : m.others[id]);
+    const drawn = what === "art animated by hand";
+    if (!drawn) m.settings = { loopSeconds: 1, fps: 4 };
+    const plainly = docToResult(m, 1, opened.cels, { fxLayers: true, layerMix: true }).header;
+    check(!plainly.layers.length && !JSON.parse(plainly.project).layers.length, `${what}: nothing is sent or saved for a still layer that mixes as in the file`);
+    const tree = dataOf(layer("Tree").id);
+    if (drawn) {
+      tree.zones = [{ id: 1, name: "Glow", behaviour: "glow", visible: true, seed: 1, params: { ...defaultParams("glow"), whole: 1 }, color: "#ffffff" }];
+    } else {
+      tree.labels.set(d.labels);
+      tree.zones = [zone];
+    }
+    Object.assign(layer("Sky"), { opacity: 90 }); // still
+    if (what === "a group animated as one") {
+      Object.assign(layer("Group"), { merged: true, blend: "multiply", opacity: 150 });
+      m.others.acc = { image: { w: W, h: H, data: tree.image!.data.slice() }, labels: new Uint8Array(W * H), fx: {}, pieces: new Uint8Array(W * H), zones: [], selectedZoneId: null, version: 0 };
+    } else Object.assign(layer("Tree"), { blend: "multiply", opacity: 128 });
+    /** The file's layers with the result on them, flattened as Aseprite does. */
+    const playing = (r: ReturnType<typeof docToResult>, f: number) => {
+      const out = new Uint32Array(W * H);
+      for (const l of h.layers) {
+        const got = r.header.layers.find((o) => o.uid === l.uid);
+        if (what === "a group animated as one" ? l.uid === "bb" : l.group) continue;
+        for (const list of got ? [got.frames, got.fx] : []) {
+          let o = list?.[f];
+          if (!o) continue;
+          if ("same" in o) o = list![o.same];
+          if ("same" in o) continue;
+          const words = new Uint32Array(r.blobs[o.rle].slice().buffer), px: number[] = [];
+          for (let i = 0; i < words.length;) {
+            const n = words[i] & 0x7fffffff;
+            if (words[i++] >>> 31) { for (let k = 0; k < n; k++) px.push(words[i]); i++; }
+            else for (let k = 0; k < n; k++) px.push(words[i++]);
+          }
+          px.forEach((c, i) => {
+            const at = ((o as { y: number }).y + Math.floor(i / (o as { w: number }).w)) * W + (o as { x: number }).x + (i % (o as { w: number }).w);
+            const a = Math.round(((c >>> 24) * (got!.opacity ?? 255)) / 255);
+            if (a) out[at] = composite(out[at], ((c & 0xffffff) | (a << 24)) >>> 0, BLEND_MODES[got!.blend ?? l.blend].id);
+          });
+        }
+      }
+      return out;
+    };
+    const now = docToResult(m, 1, opened.cels, { fxLayers: true, layerMix: true });
+    const want = renderAllFrames(m, 1);
+    const starts = drawn ? [0, want.length / 2] : want.map((_, f) => f);
+    const differ = starts.filter((f, k) => { const got = playing(now, k); return want[f].some((c, i) => c !== got[i]); }).length;
+    check(now.header.layers.some((l) => l.uid === "aa") && differ === 0, `${what}: with blend modes and opacities set in the app, Aseprite plays the preview (${differ} of ${starts.length} frames differ)`);
+    // An extension that can't write them: opacity goes in the pixels.
+    const older = docToResult(m, 1, opened.cels, { fxLayers: true });
+    const sky = older.header.layers.find((l) => l.uid === "aa");
+    const word = new Uint32Array(older.blobs[(sky!.frames[0] as { rle: number }).rle].slice().buffer)[1];
+    check(word >>> 24 === 90 && older.header.layers.every((l) => l.opacity === undefined && l.blend === undefined), `${what}: an older extension gets the opacity in the pixels`);
+    // Opened again, and once more from there.
+    const mixes = (x: typeof m) => x.layers.map((l) => `${l.name}:${l.blend ?? "normal"}:${l.opacity ?? 255}`).join();
+    const again = spriteToDoc({ ...h, project: now.header.project }, b);
+    const twice = spriteToDoc({ ...h, project: docToProject(again.doc, again.cels) }, b).doc;
+    const same = renderAllFrames(twice, 1).every((px, f) => px.every((c, i) => c === want[f][i]));
+    check(mixes(again.doc) === mixes(m) && mixes(twice) === mixes(m) && same, `${what}: blend modes and opacities come back (${mixes(twice)})`);
+    // Its blend mode changed in Aseprite since: that one counts.
+    if (what === "layers") {
+      const changed = spriteToDoc({ ...h, project: now.header.project, layers: h.layers.map((l) => (l.uid === "bb" ? { ...l, blend: 4 } : l)) }, b).doc;
+      const t = changed.layers.find((l) => l.name === "Tree")!;
+      check(t.blend === "darken" && t.opacity === 128, `a blend mode changed in Aseprite since the export stays (${t.blend}, ${t.opacity})`);
+    }
+  }
+  report("blend modes and opacities set in the app reach Aseprite and come back");
 }
 // ---- an older extension is asked to update
 check(outdatedExtension("0.1.0", "0.2.0") === "0.1.0" && outdatedExtension(undefined, "0.2.0") === "0.1.0" && outdatedExtension("0.2.0", "0.2.0") === null &&
@@ -557,6 +636,28 @@ do
   spr:close()
 end
 do
+  -- Blend mode and opacity as set in the app; from an app that doesn't send them, the original's blend mode.
+  local spr = scene(false)
+  local tree = S.sourceTree(spr)
+  S.assignIds(tree, rnd)
+  local leaf = find(tree, "Leaves")
+  leaf.layer.blendMode = BlendMode.SCREEN
+  local function run(blend, opacity)
+    local head = json.decode(json.encode({ frames = 1, duration = 125, project = "{}",
+      layers = { { uid = leaf.uid, blend = blend, opacity = opacity, frames = { { rle = 0, x = 0, y = 0, w = 2, h = 2 } } } } }))
+    local now = S.sourceTree(spr)
+    S.assignIds(now, rnd)
+    S.apply(spr, now, head, { rlePx(9, 9, 9, 4) }, false)
+    for _, l in ipairs(leaf.layer.parent.layers) do if l.name == "Leaves [ANIM]" then return l end end
+  end
+  local a = run(1, 128)
+  local set = a.blendMode == BlendMode.MULTIPLY and a.opacity == 128
+  local b = run(nil, nil)
+  say("blend mode and opacity from the app: " .. tostring(set and b.blendMode == BlendMode.SCREEN and b.opacity == 255
+    and leaf.layer.blendMode == BlendMode.SCREEN and leaf.layer.opacity == 255 and S.describe(spr, S.sourceTree(spr), nil).layerMix == true))
+  spr:close()
+end
+do
   -- A file from an export before 0.5.0: Source hidden, a copy of every
   -- layer in Anim with the animation saved on it, and the art painted on
   -- the copy of Tree.
@@ -717,7 +818,7 @@ local o = io.open(${JSON.stringify(join(dir, "out.json"))}, "wb"); o:write(json.
   execFileSync(bin, ["-b", "--script", join(dir, "t.lua")], { stdio: "ignore" });
   const res = JSON.parse(readFileSync(join(dir, "out.json"), "utf8")) as { lines: string[]; back: string[] };
   for (const line of res.lines) check(!line.includes("false"), line);
-  check(res.lines.length === cases.length + 16 + 2 * 14, "all Lua checks ran");
+  check(res.lines.length === cases.length + 17 + 2 * 14, "all Lua checks ran");
 
   report("Lua compatibility and application workflow");
   // Aseprite → app
