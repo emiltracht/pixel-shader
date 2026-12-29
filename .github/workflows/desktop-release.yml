@@ -130,7 +130,9 @@ jobs:
     needs: [plan, draft]
     strategy:
       matrix:
-        os: [macos-latest, windows-latest, ubuntu-latest]
+        # An Intel Mac builds the same universal app. GitHub is short of Apple silicon ones (macos-latest):
+        # a job that gets none in 15 minutes is cancelled, and the release with it.
+        os: [macos-26-intel, windows-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
@@ -160,6 +162,15 @@ jobs:
           VITE_RELAY_URL: ${{ vars.VITE_RELAY_URL }}
       # The packaged app starts (fuses, asar integrity): Windows and Linux install updates on their own.
       - run: ${{ runner.os == 'Linux' && 'xvfb-run -a ' || '' }}npm run smoke
+        working-directory: desktop
+      # The Intel Mac can't start the Apple silicon half, so check that it's there, whole and signed:
+      # macOS doesn't start one that isn't.
+      - if: runner.os == 'macOS'
+        run: |
+          app="dist/mac-universal/Pixel Shader.app"
+          lipo "$app/Contents/MacOS/Pixel Shader" -verify_arch x86_64 arm64
+          lipo "$app/Contents/Frameworks/Electron Framework.framework/Electron Framework" -verify_arch x86_64 arm64
+          codesign --verify --deep --strict --all-architectures --verbose=2 "$app"
         working-directory: desktop
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
