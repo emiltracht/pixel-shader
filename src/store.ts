@@ -65,7 +65,8 @@ export function zoneCounts(s: { labels: Uint8Array; fx: FxMaps; labelsVersion: n
   return counted.counts;
 }
 
-interface Snapshot {
+/** A layer's zones and what they're painted on, as an undo step keeps them. */
+interface LayerSnapshot {
   /** The layer this snapshot belongs to. */
   layerId: string;
   labels: Uint8Array;
@@ -73,7 +74,12 @@ interface Snapshot {
   pieces: Uint8Array;
   zones: Zone[];
   selectedZoneId: number | null;
+}
+
+interface Snapshot extends LayerSnapshot {
   settings: SceneSettings;
+  /** A zone moved between layers: the layer it went to, undone in the same step, and its id there. */
+  also?: LayerSnapshot & { root: number };
 }
 
 /**
@@ -275,6 +281,12 @@ interface State extends Doc {
   moveZone: (id: number, delta: number) => void;
   /** Reorder: `ids` is the complete new draw order (back to front). */
   setZoneOrder: (ids: number[]) => void;
+  /**
+   * Move a zone of the active layer to another layer, with its pixels and
+   * what's stacked on or clipped to it, and go there. `at`: where it goes in
+   * that layer's draw order (default: on top).
+   */
+  moveZoneToLayer: (id: number, layer: string, at?: number) => void;
   /** Clip an effect onto `baseId` (moving it right above that zone and its clips), or release it with null. */
   clipZone: (id: number, baseId: number | null) => void;
   /**
@@ -441,31 +453,46 @@ export function unhoverList(from: string) {
 }
 
 export const useStore = create<State>((set, get) => {
+  const layerSnapshot = (layerId: string, d: Omit<LayerSnapshot, "layerId">): LayerSnapshot => ({
+    layerId,
+    labels: d.labels.slice(),
+    fx: cloneFx(d.fx),
+    pieces: d.pieces.slice(),
+    zones: structuredClone(d.zones),
+    selectedZoneId: d.selectedZoneId,
+  });
+  /** The active layer as it is now, and layer `also` with it when a step changes both. */
+  const snapshot = (also?: { layerId: string; root: number }): Snapshot => {
+    const s = get();
+    return {
+      ...layerSnapshot(s.activeLayer, s),
+      settings: { ...s.settings },
+      ...(also && s.others[also.layerId] ? { also: { ...layerSnapshot(also.layerId, s.others[also.layerId]), root: also.root } } : {}),
+    };
+  };
+
   /** Push an undo snapshot. Same `tag` within 700 ms coalesces (slider drags). */
-  const commit = (tag = "") => {
+  const commit = (tag = "", also?: { layerId: string; root: number }) => {
     const s = get();
     const now = performance.now();
     if (tag && s.lastCommit.tag === tag && now - s.lastCommit.at < 700) {
       set({ lastCommit: { tag, at: now } });
       return;
     }
-    const snap: Snapshot = {
-      layerId: s.activeLayer,
-      labels: s.labels.slice(),
-      fx: cloneFx(s.fx),
-      pieces: s.pieces.slice(),
-      zones: structuredClone(s.zones),
-      selectedZoneId: s.selectedZoneId,
-      settings: { ...s.settings },
-    };
     set({
-      past: [...s.past.slice(-HISTORY_LIMIT + 1), snap],
+      past: [...s.past.slice(-HISTORY_LIMIT + 1), snapshot(also)],
       future: [],
       lastCommit: { tag, at: now },
     });
   };
 
+  const restoreOther = ({ layerId, root: _root, ...d }: LayerSnapshot & { root: number }) => {
+    const { others, labelsVersion } = get();
+    return others[layerId] ? { others: { ...others, [layerId]: { ...others[layerId], ...d, version: labelsVersion + 1 } } } : {};
+  };
+
   const restore = (snap: Snapshot) => ({
+    ...(snap.also && restoreOther(snap.also)),
     solo: snap.zones.some((z) => z.id === get().solo) ? get().solo : null,
     labels: snap.labels,
     fx: snap.fx,
@@ -586,13 +613,28 @@ export const useStore = create<State>((set, get) => {
     if (next === s.layers && !orphans.length) return;
     const kept = { ...s.others };
     for (const id of orphans) delete kept[id];
-    // Undo steps of a deleted layer have nothing to return to.
+    // Undo steps of a deleted layer have nothing to return to. One that
+    // changed two layers keeps the part of the layer that's still there.
+    const reachable = (list: Snapshot[]) => list.flatMap((p): Snapshot[] => {
+      const { also, ...own } = p;
+      const there = also && by.has(also.layerId);
+      if (by.has(p.layerId)) return [!also || there ? p : own];
+      if (!there) return [];
+      const { root: _root, ...other } = also;
+      return [{ ...other, settings: p.settings }];
+    });
     set({
       layers: next,
       others: orphans.length ? kept : s.others,
-      past: orphans.length ? s.past.filter((p) => by.has(p.layerId)) : s.past,
-      future: orphans.length ? s.future.filter((p) => by.has(p.layerId)) : s.future,
+      past: orphans.length ? reachable(s.past) : s.past,
+      future: orphans.length ? reachable(s.future) : s.future,
     });
+  };
+
+  /** An undone or redone step can be a group's that is no longer animated as one: it has its zones back, but nothing is worked on there. */
+  const offPlainGroup = () => {
+    const l = get().layers.find((o) => o.id === get().activeLayer);
+    if (l && isGroup(l) && !l.merged) tidy();
   };
 
   return {
@@ -1182,6 +1224,26 @@ export const useStore = create<State>((set, get) => {
       set({ zones: releaseOrphans(zones) });
     },
 
+    moveZoneToLayer: (id, layer, at) => {
+      const s = get();
+      const info = s.layers.find((l) => l.id === layer);
+      const to = s.others[layer];
+      if (!info || !to || (isGroup(info) && !info.merged) || !s.zones.some((z) => z.id === id)) return;
+      if (!takesZone(s, id, layer)) return refuseMotion({ ...s, activeLayer: layer });
+      const moved = carryZone(activeData(s), to, id, at ?? to.zones.length);
+      if (!moved) return get().notify("Zone limit reached");
+      commit("", { layerId: layer, root: moved.to.selectedZoneId! });
+      const version = s.labelsVersion + 1;
+      const { labels, fx, pieces, zones, selectedZoneId } = moved.from;
+      set({
+        labels, fx, pieces, zones, selectedZoneId,
+        others: { ...s.others, [layer]: { ...moved.to, version } },
+        labelsVersion: version,
+        labelsTick: s.labelsTick + 1,
+      });
+      get().selectLayer(layer);
+    },
+
     clipZone: (id, baseId) => {
       const s = get();
       const z = s.zones.find((o) => o.id === id);
@@ -1451,8 +1513,9 @@ export const useStore = create<State>((set, get) => {
       // The change may have been made on another layer: go there first.
       if (prev.layerId !== get().activeLayer) get().selectLayer(prev.layerId);
       const s = get();
-      const cur: Snapshot = { layerId: s.activeLayer, labels: s.labels.slice(), fx: cloneFx(s.fx), pieces: s.pieces.slice(), zones: s.zones, selectedZoneId: s.selectedZoneId, settings: s.settings };
+      const cur = snapshot(prev.also);
       set({ ...restore(prev), past: s.past.slice(0, -1), future: [...s.future, cur], lastCommit: { tag: "", at: 0 } });
+      offPlainGroup();
     },
 
     redo: () => {
@@ -1460,14 +1523,27 @@ export const useStore = create<State>((set, get) => {
       if (!nxt) return;
       if (nxt.layerId !== get().activeLayer) get().selectLayer(nxt.layerId);
       const s = get();
-      const cur: Snapshot = { layerId: s.activeLayer, labels: s.labels.slice(), fx: cloneFx(s.fx), pieces: s.pieces.slice(), zones: s.zones, selectedZoneId: s.selectedZoneId, settings: s.settings };
+      const cur = snapshot(nxt.also);
       set({ ...restore(nxt), future: s.future.slice(0, -1), past: [...s.past, cur], lastCommit: { tag: "", at: 0 } });
+      // A zone moved to another layer again: follow it there.
+      if (nxt.also) {
+        get().selectLayer(nxt.also.layerId);
+        get().selectZone(nxt.also.root);
+      }
+      offPlainGroup();
     },
   };
 });
 
 /** Whether the active layer is animated by hand (restricted mode): it takes effects only. */
 export const handDrawn = (s: Pick<Doc, "art" | "activeLayer">) => !!s.art?.cels[s.activeLayer];
+
+/** Whether another layer can hold a zone of the active one, with what's on it: one animated by hand takes effects only. */
+export const takesZone = (s: Pick<Doc, "art" | "zones">, id: number, layer: string) => {
+  if (!handDrawn({ art: s.art, activeLayer: layer })) return true;
+  const block = stackBlock(s.zones, id);
+  return s.zones.every((z) => !block.has(z.id) || effectOnly(z.behaviour));
+};
 
 function refuseMotion(s: State) {
   const name = s.layers.find((l) => l.id === s.activeLayer)?.name ?? "This layer";
@@ -1510,6 +1586,82 @@ export function releaseOrphans(list: Zone[]) {
   const zones = list.map((z, i) => (isClipped(z) && !clipBase(list, i) ? { ...z, params: { ...z.params, clip: 0 } } : z));
   const bases = stackBases(zones);
   return zones.map((z, i) => (z.on !== undefined && !bases[i] ? unstacked(z) : z));
+}
+
+/**
+ * Both layers after zone `id`, with what's stacked on or clipped to it, goes
+ * from one to the other at `at` in its draw order. It keeps its whole shape
+ * and takes nothing from the zones there: where a moving one already has the
+ * pixel, it goes in the zone's own mask. Null when there are no ids left.
+ */
+function carryZone(from: LayerData, to: LayerData, id: number, at: number): { from: LayerData; to: LayerData } | null {
+  const n = from.labels.length;
+  const block = stackBlock(from.zones, id);
+  const back = belowOf(from.zones, id);
+  // Ids are a layer's own: one that's taken there changes.
+  const ids = new Uint8Array(256);
+  const all = [...to.zones];
+  const moved: Zone[] = [];
+  for (const z of from.zones) {
+    if (!block.has(z.id)) continue;
+    const nid = all.some((o) => o.id === z.id) ? nextZoneId(all) : z.id;
+    if (nid < 0) return null;
+    ids[z.id] = nid;
+    const zone: Zone = { ...z, id: nid };
+    all.push(zone);
+    moved.push(zone);
+  }
+  const root = ids[id];
+  const placed = moved.map((z) => {
+    if (z.id !== root) return z.on === undefined ? z : { ...z, on: ids[z.on] };
+    // What it was on or clipped to stays behind.
+    return unstacked(isClipped(z) ? { ...z, params: { ...z.params, clip: 0 } } : z);
+  });
+
+  const rest = releaseOrphans(from.zones.filter((z) => !block.has(z.id)));
+  const a = { labels: from.labels.slice(), fx: { ...from.fx }, pieces: from.pieces.slice(), zones: rest };
+  const b = { labels: to.labels.slice(), fx: cloneFx(to.fx), pieces: to.pieces.slice() };
+  const under = new Uint8Array(256);
+  for (const z of from.zones) under[z.id] = belowOf(from.zones, z.id);
+  /** Where a moving zone went from, for the piece marks. */
+  const left = new Uint8Array(n);
+  for (const z of from.zones) {
+    const own = from.fx[z.id];
+    if (!ids[z.id] || !own) continue;
+    const plane = fxPlane(b.fx, ids[z.id], n);
+    for (let p = 0; p < n; p++) {
+      if (!own[p]) continue;
+      plane[p] = ids[z.id];
+      if (!isOverlay(z.behaviour)) left[p] = 1;
+    }
+    delete a.fx[z.id];
+  }
+  for (let p = 0; p < n; p++) {
+    const nid = ids[from.labels[p]];
+    if (!nid) continue;
+    left[p] = 1;
+    a.labels[p] = back;
+    if (!b.labels[p]) {
+      b.labels[p] = nid;
+      continue;
+    }
+    // In the shared map a pixel counts for the zones under it too; in masks of their own, each has it.
+    for (let z = from.labels[p]; ids[z]; z = under[z]) fxPlane(b.fx, ids[z], n)[p] = ids[z];
+  }
+  const stays = moverAt(a, back);
+  const theirs = moverAt(to, 0);
+  for (let p = 0; p < n; p++) {
+    if (!left[p]) continue;
+    if (!theirs(p)) b.pieces[p] = from.pieces[p];
+    if (!stays(p)) a.pieces[p] = 0;
+  }
+
+  const zones = [...to.zones];
+  zones.splice(at, 0, ...placed);
+  return {
+    from: { ...from, ...a, selectedZoneId: rest.some((z) => z.id === from.selectedZoneId) ? from.selectedZoneId : (rest.at(-1)?.id ?? null) },
+    to: { ...to, ...b, zones: releaseOrphans(zones), selectedZoneId: root },
+  };
 }
 
 /** Index right above `id` and everything on it: where a zone stacked on it goes. */

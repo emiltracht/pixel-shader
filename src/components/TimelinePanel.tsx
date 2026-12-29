@@ -12,7 +12,7 @@ import { frameCount, type Ease, type Key, type PixelImage, type Zone } from "../
 import { depthOf, indexLayers, isGroup, isShown, opacityOf, subtree, type LayerInfo } from "../layers";
 import { pixelsToCanvas } from "../io";
 import { usePrefs } from "../shortcuts";
-import { hoverZone, isOverlay, playhead, unhoverList, stackBlock, useStore, zoneCounts } from "../store";
+import { hoverZone, isOverlay, playhead, takesZone, unhoverList, stackBlock, useStore, zoneCounts } from "../store";
 import { ModeIcon } from "../ui/ModeIcon";
 import {
   ChevronIcon, CloseIcon, EyeIcon, EyeOffIcon, FolderIcon, FramesIcon, MergeIcon, PauseIcon, PlayIcon, PlusIcon, SoloIcon, StepBackIcon, StepFwdIcon, TrashIcon, NodesIcon } from "../ui/icons";
@@ -21,7 +21,7 @@ import { DownloadIcon } from "../ui/icons";
 import { Diamond, KeyButton, NumberField, expandZone, flip, near, useFolds } from "./Keyframes";
 import { LoopTiming, frameLabels } from "./StageChrome";
 import { LayerMenu, LayerRowMenu, useLayerGrouping } from "./LayersPanel";
-import { BehaviourPicker } from "./ZonesPanel";
+import { BehaviourPicker, focusStage } from "./ZonesPanel";
 
 /**
  * The timeline under the stage, laid out like Aseprite's: a row per layer,
@@ -64,7 +64,7 @@ function keyableParams(zone: Zone) {
 type ZoneInfo = { zone: Zone; base?: Zone; below?: Zone; indent: number; index: number };
 type Row =
   | { kind: "layer"; l: LayerInfo; depth: number; zones: Zone[]; folded: boolean; canHold: boolean }
-  | { kind: "zone"; l: LayerInfo; depth: number; active: boolean; z: ZoneInfo; open: boolean }
+  | { kind: "zone"; l: LayerInfo; depth: number; active: boolean; z: ZoneInfo; /** How many zones its layer has. */ count: number; open: boolean }
   | { kind: "lane"; l: LayerInfo; depth: number; active: boolean; zone: Zone; id: string }
   | { kind: "addkey"; l: LayerInfo; depth: number; active: boolean; zone: Zone };
 
@@ -99,7 +99,7 @@ function useRows() {
         const key = `${l.id}:${z.zone.id}`;
         const open = folds.zones.has(key);
         const isActive = l.id === active;
-        rows.push({ kind: "zone", l, depth, active: isActive, z, open });
+        rows.push({ kind: "zone", l, depth, active: isActive, z, count: list.length, open });
         if (!open) continue;
         for (const id of Object.keys(zoneTracks(z.zone))) rows.push({ kind: "lane", l, depth, active: isActive, zone: z.zone, id });
         const keyed = zoneTracks(z.zone);
@@ -202,6 +202,13 @@ interface LayerDrop {
   depth: number;
 }
 
+/**
+ * Where a dragged zone would land. `at` counts rows from the front: a line is
+ * drawn above that one. `layer`: on another layer, at its front when `at` is
+ * null (dropped on the layer's own row). `refused`: a layer that can't take it.
+ */
+type ZoneDrop = { at: number } | { clip: number } | { stack: number } | { layer: string; at: number | null } | { refused: string };
+
 export function TimelinePanel() {
   useEffect(() => () => unhoverList("timeline"), []);
   const full = useStore((s) => s.panelsHidden);
@@ -266,7 +273,7 @@ export function TimelinePanel() {
   // ---- dragging layers and zones ---------------------------------------
   const [drag, setDrag] = useState<{ layer: string } | { zone: number } | null>(null);
   const [layerDrop, setLayerDrop] = useState<LayerDrop | null>(null);
-  const [zoneDrop, setZoneDrop] = useState<{ at: number } | { clip: number } | { stack: number } | null>(null);
+  const [zoneDrop, setZoneDrop] = useState<ZoneDrop | null>(null);
   // Without stacking, a zone dropped onto another isn't stacked on it.
   const stacking = usePrefs((p) => p.stacking);
   const layerRows = rows.filter((r): r is Extract<Row, { kind: "layer" }> => r.kind === "layer");
@@ -314,7 +321,12 @@ export function TimelinePanel() {
       const id = drag.zone;
       if ("clip" in zoneDrop) st.clipZone(id, zoneDrop.clip);
       else if ("stack" in zoneDrop) st.stackZone(id, zoneDrop.stack);
-      else {
+      else if ("layer" in zoneDrop) {
+        const { layer, at } = zoneDrop;
+        st.moveZoneToLayer(id, layer, (useStore.getState().others[layer]?.zones.length ?? 0) - (at ?? 0));
+        // It lands in view, on a folded layer too.
+        useFolds.setState((f) => ({ layers: flip(f.layers, layer, false) }));
+      } else if ("at" in zoneDrop) {
         // A zone takes the effects clipped to it and the zones stacked on it along (they sit right above it).
         const moving = stackBlock(zones, id);
         const before = ordered.slice(0, zoneDrop.at).filter((z) => !moving.has(z.id)).map((z) => z.id);
@@ -339,13 +351,24 @@ export function TimelinePanel() {
       setLayerDrop(dropForLayer(at, e.clientX, e.currentTarget.getBoundingClientRect().left, subtree(layers, drag.layer)));
       return;
     }
-    // Zones move within their layer: over a row, before or after it; over
-    // the middle of one it can clip to or ride on, onto it. Elsewhere, no drop.
-    const over = (e.target as Element).closest?.("[data-layer-of]")?.getAttribute("data-layer-of");
+    // Over a zone's row, before or after it; over the middle of one on its own
+    // layer it can clip to or ride on, onto it. On another layer's row, to
+    // that layer. Elsewhere, no drop.
+    const row = (e.target as Element).closest?.("[data-layer-of]");
+    const over = row?.getAttribute("data-layer-of");
     if (over !== activeLayer) {
-      e.dataTransfer.dropEffect = "none";
-      setZoneDrop(null);
-      return;
+      const to = layerRows.find((r) => r.l.id === over);
+      if (!to?.canHold || !takesZone(st, drag.zone, to.l.id)) {
+        e.dataTransfer.dropEffect = "none";
+        return setZoneDrop(to?.canHold ? { refused: to.l.name } : null);
+      }
+      if (row!.hasAttribute("data-layer-row")) return setZoneDrop({ layer: to.l.id, at: null });
+      const theirs = [...e.currentTarget.querySelectorAll<HTMLElement>(`[data-zone-row][data-layer-of="${CSS.escape(to.l.id)}"]`)];
+      const i = theirs.findIndex((el) => {
+        const r = el.getBoundingClientRect();
+        return e.clientY < r.top + r.height / 2;
+      });
+      return setZoneDrop({ layer: to.l.id, at: i < 0 ? theirs.length : i });
     }
     const els = [...e.currentTarget.querySelectorAll<HTMLElement>("[data-zone-row][data-active]")];
     let next: typeof zoneDrop = { at: els.length };
@@ -383,7 +406,6 @@ export function TimelinePanel() {
     },
   });
   const menuLayer = rowMenu ? layers.find((l) => l.id === rowMenu.id) : undefined;
-  let zoneRowIndex = -1;
 
   return (
     <section
@@ -448,6 +470,7 @@ export function TimelinePanel() {
                 const deletable = leafCount > (group ? layersInside : 1);
                 const what = group ? "group" : "layer";
                 const keys = r.folded ? [...new Set(r.zones.flatMap((z) => keyTimes(z)))] : [];
+                const dropOn = drag && zoneDrop && "layer" in zoneDrop && zoneDrop.layer === l.id && zoneDrop.at === null;
                 const dropLine = drag && "layer" in drag && layerDrop && (layerDrop.at === li || (layerDrop.at === layerRows.length && li === layerRows.length - 1));
                 return (
                   <li
@@ -503,6 +526,8 @@ export function TimelinePanel() {
                         isActive && selected === null ? "bg-elevated" : picked ? "bg-elevated/80" : "hover:bg-elevated/60",
                         // The layer you're on is marked at the edge; with one of its zones selected, the zone carries the mark.
                         ((isActive && selected === null) || picked) && "shadow-[inset_2px_0_0_var(--color-accent)]",
+                        // A zone dragged over it lands on this layer.
+                        dropOn && "bg-accent/12 outline outline-accent -outline-offset-1",
                       )}
                       style={{ paddingLeft: 4 }}
                     >
@@ -650,12 +675,12 @@ export function TimelinePanel() {
               const muted = !zone.visible || (r.active && solo !== null && solo !== zone.id);
 
               if (r.kind === "zone") {
-                if (r.active) zoneRowIndex++;
-                const i = zoneRowIndex;
                 const { base, below: under, indent, index } = r.z;
                 const empty = r.active && !isWholeLayer(zone) && !(counts[zone.id] > 0);
                 const target = drag && "zone" in drag && zoneDrop && (("clip" in zoneDrop && (zone.id === zoneDrop.clip || bases.get(zone.id)?.id === zoneDrop.clip)) || ("stack" in zoneDrop && zone.id === zoneDrop.stack));
-                const line = r.active && drag && "zone" in drag && zoneDrop && "at" in zoneDrop && (zoneDrop.at === i || (zoneDrop.at === ordered.length && i === ordered.length - 1));
+                // The line a dragged zone would land on, over or (the last row) under this one.
+                const dropAt = drag && zoneDrop && "at" in zoneDrop && ("layer" in zoneDrop ? zoneDrop.layer === r.l.id : r.active) ? zoneDrop.at : null;
+                const line = dropAt === index ? "top-0" : dropAt === index + 1 && index === r.count - 1 ? "bottom-0" : null;
                 return (
                   <li
                     key={`z:${key}`}
@@ -684,15 +709,17 @@ export function TimelinePanel() {
                     )}
                     style={{ height: h }}
                   >
-                    {line && <span className={cn("pointer-events-none absolute right-0 z-10 h-px bg-accent", (zoneDrop as { at: number }).at === i ? "top-0" : "bottom-0")} style={{ left: pad }} />}
+                    {line && <span className={cn("pointer-events-none absolute right-0 z-10 h-px bg-accent", line)} style={{ left: pad }} />}
                     <ZoneHead
                       zone={zone} layer={r.l.id} active={r.active} on={on} muted={muted} color={color} open={r.open} empty={empty}
                       pad={pad + indent * INDENT} nested={!!(base || under)} index={index} target={!!target}
-                      drag={r.active && renaming !== key ? {
+                      drag={renaming !== key ? {
                         draggable: true,
                         onDragStart: (e: React.DragEvent) => {
                           e.dataTransfer.effectAllowed = "move";
                           e.dataTransfer.setData("application/x-pixel-shader-zone", String(zone.id));
+                          // One on another layer comes up first: what's dragged is a zone of the active layer.
+                          pickZone(r.l.id, zone.id);
                           setDrag({ zone: zone.id });
                         },
                         onDragEnd: endDrag,
@@ -778,9 +805,11 @@ export function TimelinePanel() {
           </div>
         </div>
       )}
-      {drag && "zone" in drag && zoneDrop && !("at" in zoneDrop) && (
+      {drag && "zone" in drag && zoneDrop && ("clip" in zoneDrop || "stack" in zoneDrop || "refused" in zoneDrop) && (
         <div className="pointer-events-none fixed bottom-4 left-1/2 z-50 -translate-x-1/2 border border-edge-strong bg-void px-3 py-1.5 text-mini text-soft shadow-float">
-          {"clip" in zoneDrop
+          {"refused" in zoneDrop
+            ? `“${zoneDrop.refused}” is animated by hand: it takes effects only`
+            : "clip" in zoneDrop
             ? `Drop to clip ${dragged?.name ?? ""} to ${zones.find((z) => z.id === zoneDrop.clip)?.name ?? ""}: it only lights what that zone draws`
             : `Drop to stack ${dragged?.name ?? ""} on ${zones.find((z) => z.id === zoneDrop.stack)?.name ?? ""}: it moves along`}
         </div>
@@ -1040,7 +1069,12 @@ function ZonePicker() {
   return (
     <div>
       <Popover label="New zone" open={open && !!at} at={at ?? undefined} onClose={() => useStore.getState().set({ pickerOpen: false })} className="-translate-y-full">
-        <BehaviourPicker onPick={addZone} />
+        <BehaviourPicker
+          onPick={(b, preset) => {
+            addZone(b, preset);
+            focusStage();
+          }}
+        />
       </Popover>
     </div>
   );

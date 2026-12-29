@@ -857,8 +857,10 @@ export function Stage() {
     <div
       ref={stageRef}
       data-stage
+      // Takes the focus when a new zone is picked (focusStage), not from Tab.
+      tabIndex={-1}
       // A light backdrop lightens the ground around the art too, so it shows even where the art is opaque.
-      className={cn("@container relative col-start-1 row-start-3 min-h-0 min-w-0 flex-1 touch-none overflow-hidden", backdrop === "light" && "bg-[#c4cbc8]", cursor)}
+      className={cn("@container relative col-start-1 row-start-3 min-h-0 min-w-0 flex-1 touch-none overflow-hidden outline-none", backdrop === "light" && "bg-[#c4cbc8]", cursor)}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}

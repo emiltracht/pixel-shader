@@ -17,6 +17,9 @@ const groupsFor = (tab: ViewTab) =>
 
 let lastTab: ViewTab = "move";
 
+/** After a new zone is picked: the art takes the focus, not the button that opened the list, so the next key goes to painting. */
+export const focusStage = () => document.querySelector<HTMLElement>("[data-stage]")?.focus({ preventScroll: true });
+
 export function BehaviourPicker({
   onPick, current, title,
 }: { onPick: (b: BehaviourId, preset?: Preset) => void; current?: BehaviourId; /** A line above the search. */ title?: string }) {
@@ -59,7 +62,11 @@ export function BehaviourPicker({
         value={query}
         onChange={(e) => setQuery(e.target.value)}
         onKeyDown={(e) => {
-          if (e.key === "Enter" && found?.length) onPick(found[0]);
+          if (e.key === "Enter" && found?.length) {
+            // Picking closes the list, and the same key press would then click the button that opened it.
+            e.preventDefault();
+            onPick(found[0]);
+          }
           // Esc clears the search first, then closes the list.
           if (e.key === "Escape" && query) {
             e.stopPropagation();

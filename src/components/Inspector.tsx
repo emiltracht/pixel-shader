@@ -21,7 +21,7 @@ import {
 import { AngleDial, Button, HintLabel, IconButton, Popover, Segmented, Slider, Tip, cn } from "../ui/primitives";
 import { Keys } from "../ui/keys";
 import { ModeIcon } from "../ui/ModeIcon";
-import { BehaviourPicker } from "./ZonesPanel";
+import { BehaviourPicker, focusStage } from "./ZonesPanel";
 import { Part } from "../ui/grid";
 import { LoopSettings } from "./StageChrome";
 import { ExportBar } from "./ExportBar";
@@ -240,6 +240,7 @@ function ZoneInspector({ zone }: { zone: Zone }) {
                     onPick={(b, preset) => {
                       s.addZone(b, preset, zone.id);
                       closeMenu();
+                      focusStage();
                     }}
                   />
                 ) : menu === "stack" ? (
