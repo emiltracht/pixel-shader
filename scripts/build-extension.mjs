@@ -27,12 +27,12 @@ function iconsLua() {
   return `return {\n${rows.join("\n")}\n}\n`;
 }
 
-/** Every file of the extension but config.lua, by its path in it: the same from a checkout with Windows line endings. */
-export function extensionFiles() {
+/** Every file of the extension but config.lua, by its path in it: the same from a checkout with Windows line endings. `engine`: compiled already, or it's done here. */
+export function extensionFiles(engine = compileLua("src/native/index.ts").code) {
   const files = new Map();
   const set = (f, text) => files.set(f, Buffer.from(text.replaceAll("\r\n", "\n")));
   for (const f of readdirSync(src).sort()) if (f !== "config.lua") set(f, readFileSync(join(src, f), "utf8"));
-  set("engine.lua", compileLua("src/native/index.ts").code);
+  set("engine.lua", engine);
   set("icons.lua", iconsLua());
   return files;
 }
@@ -56,7 +56,7 @@ export function packedFiles(config, files = extensionFiles()) {
   return packed;
 }
 
-export async function buildExtension(outPath, envOverrides = {}, { compression = "DEFLATE" } = {}) {
+export async function buildExtension(outPath, envOverrides = {}, { compression = "DEFLATE", engine } = {}) {
   // .env files the way Vite reads them (only the two keys used here).
   const overrides = { ...process.env, ...envOverrides };
   const env = { ...overrides };
@@ -80,7 +80,7 @@ export async function buildExtension(outPath, envOverrides = {}, { compression =
 
   const zip = new JSZip();
   const config = `return {\n  appUrl = ${lua(appUrl)},\n  relayUrl = ${lua(relayUrl)},\n  desktopRelay = ${lua(desktopRelay)},\n  version = ${lua(version)},\n}\n`;
-  for (const [f, data] of packedFiles(config)) zip.file(f, data);
+  for (const [f, data] of packedFiles(config, extensionFiles(engine))) zip.file(f, data);
   const out = outPath || join(root, "public/pixel-shader.aseprite-extension");
   const zipBytes = await zip.generateAsync({ type: "nodebuffer", compression });
   writeFileSync(out, zipBytes);

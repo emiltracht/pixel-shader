@@ -13,17 +13,20 @@ import { fileURLToPath } from "node:url";
 import { makeSampleDoc } from "../src/sample";
 import { docToAse, writeAse } from "../src/aseWrite";
 import { findAseprite } from "./find-aseprite";
+import { compiledEngine } from "./test-checks";
 
 export async function run() {
   const bin = findAseprite();
   const data = bin && [join(dirname(bin), "../Resources/data"), join(dirname(bin), "data"), join(dirname(bin), "../share/aseprite/data"), "/usr/share/aseprite/data"].find((d) => existsSync(join(d, "extensions/aseprite-theme/theme.xml")));
   if (!bin || !data) return { failed: false, out: "window: Aseprite not found, not checked\n" };
-  const { packedFiles } = (await import(join(process.cwd(), "scripts/build-extension.mjs"))) as { packedFiles: (config: string) => Map<string, Uint8Array> };
+  const { packedFiles, extensionFiles } = (await import(join(process.cwd(), "scripts/build-extension.mjs"))) as {
+    packedFiles: (config: string, files: Map<string, Uint8Array>) => Map<string, Uint8Array>; extensionFiles: (engine?: string) => Map<string, Uint8Array>;
+  };
   const dir = mkdtempSync(join(tmpdir(), "ps-window-"));
   try {
     const ext = join(dir, "ext");
     mkdirSync(ext);
-    for (const [f, bytes] of packedFiles('return { appUrl = "https://pixel-shader.com", relayUrl = "", version = "0.0.0" }\n')) writeFileSync(join(ext, f), bytes);
+    for (const [f, bytes] of packedFiles('return { appUrl = "https://pixel-shader.com", relayUrl = "", version = "0.0.0" }\n', extensionFiles(compiledEngine()))) writeFileSync(join(ext, f), bytes);
     const sample = makeSampleDoc();
     const { w, h, data: px } = sample.image!;
     writeFileSync(join(dir, "exported.aseprite"), await writeAse(docToAse(sample, 1)));
