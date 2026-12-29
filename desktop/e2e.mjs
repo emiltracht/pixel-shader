@@ -22,7 +22,7 @@
 // saved), and the same link twice while the tab loads takes it up. Every request the
 // app's pages make must stay on this computer: that's the offline check.
 // It runs in parts, one after another, each in an app of its own with a fresh profile and the
-// first sprite open: "link" (sprites, tabs and windows), "closing" (from Aseprite), "updates"
+// first sprite open: "link" (the extension's updates, sprites, tabs and windows), "closing" (from Aseprite), "updates"
 // (pasting, Restart to update), "busy" (a window that doesn't answer) and "tabs" (saved tabs, quitting).
 //   PART=link                 only that part. Each app needs the relay's port to itself: CI runs
 //                             the parts side by side in network namespaces (.github/workflows/ci.yml)
@@ -77,13 +77,14 @@ await build({
 });
 const B = await import(pathToFileURL(join(tmp, "bridge.mjs")).href);
 
-// An older extension in an Aseprite of its own, as the app finds it at launch.
+// An older extension in an Aseprite of its own, as the app finds it at launch: in the first part, once is enough.
+const withExtension = part === "link" && !process.env.APP;
 const extensionDir = join(tmp, "config/aseprite/extensions/pixel-shader");
 const shippedExtension = JSON.parse(readFileSync(join(here, "web/extension.json"), "utf8"));
 const inAseprite = (f) => readFileSync(join(extensionDir, f), "utf8");
 const older = { "package.json": shippedExtension.files["package.json"].replace(`"version": "${shippedExtension.version}"`, '"version": "0.0.1"'),
   "plugin.lua": shippedExtension.files["plugin.lua"].slice(-2000) + "-- old", "config.lua": `return { appUrl = "${shippedExtension.files["plugin.lua"].match(/appUrl = "([^"]*)"/)[1]}" }`, "__pref.lua": "mine" };
-if (!process.env.APP) {
+if (withExtension) {
   mkdirSync(extensionDir, { recursive: true });
   for (const [f, text] of Object.entries(older)) writeFileSync(join(extensionDir, f), text);
 }
@@ -96,7 +97,7 @@ const start = (env) => spawn(process.env.APP ?? electron, process.env.APP ? args
   { stdio: ["pipe", "pipe", "pipe"], env: { ...process.env, XDG_CONFIG_HOME: join(tmp, "config"), ...env } });
 /** The person's answer to whether the app keeps the extension up to date. */
 const answered = join(profile, "aseprite-extension.json");
-if (!process.env.APP) {
+if (withExtension) {
   const first = start({ E2E_ANSWER: "hold" });
   first.stderr.resume();
   const gone = new Promise((res) => first.once("exit", res));
@@ -176,7 +177,7 @@ assert.equal(token.length, 32);
 assert.equal(statSync(tokenFile).mode & 0o777, 0o600);
 step("the app wrote the extension's token (32 bytes, only for this user)");
 
-if (!process.env.APP) {
+if (withExtension) {
   await until("the question about the extension", () => asked.includes("Keep the Aseprite extension up to date?"));
   await until("Not Now to be remembered", () => existsSync(answered) && readFileSync(answered, "utf8") === '{"keep":false}');
   assert.equal(inAseprite("plugin.lua"), older["plugin.lua"], "Not Now updated it all the same");
