@@ -23,6 +23,7 @@ import * as native from "../src/native/index";
 import { ALL_PRESETS } from "../src/presets";
 import { makeSampleDoc } from "../src/sample";
 import { findAseprite } from "./find-aseprite";
+import { compiledEngine } from "./test-checks";
 
 const ONLY = (process.env.ONLY ?? "").split(",").filter(Boolean);
 const hex = (b: Uint8Array) => Buffer.from(b.buffer, b.byteOffset, b.byteLength).toString("hex");
@@ -169,7 +170,7 @@ const saved = (b: BehaviourId, change: (z: Zone) => void) => {
   const s = native.open(head(), [artFor(b).bytes]);
   native.addZone(s, b, undefined, fixed(AIR.has(b) ? box(2, 1, 54, 40) : areaFor(b)) as native.Picked, 4242);
   change(s.doc.zones[0]);
-  return native.result(s).header.project;
+  return native.project(s);
 };
 const played = (name: string, b: BehaviourId, change: (z: Zone) => void, frames = [16]) => {
   if (ONLY.length && !ONLY.some((o) => name.includes(o))) return;
@@ -232,7 +233,7 @@ export async function run() {
   const lines: string[] = [];
   let failed = false;
   const { compileLua } = (await import(join(process.cwd(), "scripts/lua/compile.mjs"))) as { compileLua: (entry: string) => { code: string } };
-  const { code } = compileLua("src/native/index.ts");
+  const code = compiledEngine() ?? compileLua("src/native/index.ts").code;
   const driver = readFileSync("scripts/lua/driver.lua", "utf8");
   if (!process.env.ALL && !process.env.CI && !ONLY.length) {
     const every = process.env.QUICK ? 10 : 3;

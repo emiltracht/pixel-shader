@@ -1,6 +1,6 @@
 import { pathToFileURL } from "node:url";
 import { findAseprite } from "./find-aseprite";
-import { groupedChecks } from "./test-checks";
+import { compiledEngine, groupedChecks } from "./test-checks";
 // The Aseprite bridge, checked across both languages: the Lua side
 // (aseprite/pixel-shader) runs inside Aseprite in batch mode and must agree
 // with the app's side (src/bridge/wire.ts) byte for byte:
@@ -381,7 +381,7 @@ report("extension version compatibility");
       VERCEL_ENV: "production",
       VERCEL_PROJECT_PRODUCTION_URL: "pixel-shader-seven.vercel.app",
       VITE_APP_URL: "https://pixel-shader-seven.vercel.app",
-    }, { compression: "STORE" });
+    }, { compression: "STORE", engine: compiledEngine() });
     const zip = await JSZip.loadAsync(readFileSync(out));
     check(Object.keys(zip.files).sort().join() === "LICENSE,package.json,plugin.lua", "all of the extension's code ships in one file");
     const config = (await zip.file("plugin.lua")?.async("string"))?.split('["config.lua"] = ')[1]?.slice(0, 400);
