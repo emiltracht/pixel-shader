@@ -156,9 +156,11 @@ function remember() {
   }
 }
 
-/** Whether a link kept from before may stand for more than this version knows: a newer app kept it, and the tab too. */
-const keptNewer = (kept: Pick<Saved, "tabId" | "newer" | "by"> | null) =>
-  !!kept?.tabId && (kept.newer === true || (!!kept.by && outdatedExtension(__EXTENSION_VERSION__, kept.by) !== null));
+/**
+ * Whether a newer app kept this link: its tab may have lost what this version doesn't know, so the
+ * tab stays as it is and the sprite opens in one of its own.
+ */
+const byNewer = (kept: Pick<Saved, "by"> | null) => !!kept?.by && outdatedExtension(__EXTENSION_VERSION__, kept.by) !== null;
 
 function receivedCounts() {
   if (!received) {
@@ -407,11 +409,11 @@ async function takeLink(hash: URLSearchParams) {
     // The same session sent again (Open browser in Aseprite) keeps its tab, and so does
     // one this window has nothing for whose tab the desktop app restored after a restart.
     const kept = saved?.sid === link.sid ? (saved.key === link.key ? saved : null) : resumed(link.sid);
-    const tabId = kept?.tabId ?? null;
+    const tabId = byNewer(kept) ? null : (kept?.tabId ?? null);
     resuming = !!tabId && kept !== saved;
     if (!tabId) cels = new Map();
     else if (resuming) cels = new Map(kept!.cels);
-    saved = { ...link, tabId, spriteName: tabId ? kept!.spriteName : "", cels: [], extension: kept?.extension, fxLayers: kept?.fxLayers, layerMix: kept?.layerMix, written: kept?.written, newer: keptNewer(kept) };
+    saved = { ...link, tabId, spriteName: tabId ? kept!.spriteName : "", cels: [], extension: kept?.extension, fxLayers: kept?.fxLayers, layerMix: kept?.layerMix, written: kept?.written, newer: !!tabId && kept!.newer === true };
     if (resuming) useBridge.setState({ outdated: outdatedExtension(saved.extension) });
     persist();
   } else {
@@ -421,7 +423,7 @@ async function takeLink(hash: URLSearchParams) {
       saved = null;
     }
     if (!saved) return;
-    saved.newer = keptNewer(saved);
+    if (byNewer(saved)) Object.assign(saved, { tabId: null, cels: [], newer: false });
     cels = new Map(saved.cels ?? []);
     // The sprite isn't sent again after a reload: remember what came with it.
     if (saved.tabId) useBridge.setState({ outdated: outdatedExtension(saved.extension) });
@@ -563,7 +565,6 @@ async function receiveSprite(head: SpriteHeader, blobs: Uint8Array[]) {
     s.fail(NEWER);
     return useBridge.setState({ status: "error", error: NEWER });
   }
-  saved.newer = false;
   let project = head.project;
   // Art sent again while this tab is open: keep the zones as they are here.
   const tabId = useBridge.getState().tabId;
@@ -571,6 +572,7 @@ async function receiveSprite(head: SpriteHeader, blobs: Uint8Array[]) {
   if (live?.image) project = docToProject(live, cels);
   const { doc, cels: fresh, notes } = spriteToDoc({ ...head, project }, blobs);
   cels = fresh;
+  saved.newer = false;
   saved.extension = typeof head.extension === "string" ? head.extension : undefined;
   const outdated = outdatedExtension(saved.extension);
   const wasOutdated = useBridge.getState().outdated;

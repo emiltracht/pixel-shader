@@ -142,9 +142,12 @@ return function(M)
     end
     local api, rt = load()
     -- Writing one this version only knows a part of would lose the rest.
-    local function newer()
+    local function isNewer()
       local saved = SP.savedProject(sprite)
-      if not saved or not api.newer(saved) then return false end
+      return saved ~= nil and api.newer(saved)
+    end
+    local function newer()
+      if not isNewer() then return false end
       app.alert { title = "Pixel Shader", text = { "This sprite was animated with a newer version of Pixel Shader.",
         "To change it here, update the extension from pixel-shader.com.", "Or run Edit > FX > Pixel Shader in Browser or App." } }
       return true
@@ -335,7 +338,7 @@ return function(M)
       if not U.spriteOpen(sprite) then return end
       app.sprite = sprite
       -- Undo in Aseprite can bring one back while this window is open.
-      if newer() then return end
+      if not w.over and newer() then return end
       local tree = SP.sourceTree(sprite)
       SP.assignIds(tree, U.loose)
       local ok, layers, count = pcall(SP.apply, sprite, tree, json.decode(header), blobs, w.keep, true)
@@ -1251,12 +1254,17 @@ return function(M)
       -- Closed with changes that aren't in the sprite yet.
       if quiet or not dirty or not U.spriteOpen(sprite) then return end
       if not api.moving(S) and not SP.savedProject(sprite) then return end
-      if U.ask("Pixel Shader", { "The sprite doesn't have your latest changes to the animation." }, { "Write them", "Discard them" }) ~= 1 then return end
+      -- Undo brought back one from a newer version: writing replaces it, so that's asked instead.
+      local over = isNewer()
+      if over then
+        if U.ask("Pixel Shader", { "The sprite has an animation from a newer version of Pixel Shader again.", "Writing your latest changes replaces it." },
+          { "Discard my changes", "Replace it" }) ~= 2 then return end
+      elseif U.ask("Pixel Shader", { "The sprite doesn't have your latest changes to the animation." }, { "Write them", "Discard them" }) ~= 1 then return end
       local keep = U.keepPrevious(sprite, false)
       if keep == nil then return end
       while job do advance(math.huge) end
       flush()
-      writing = { keep = keep }
+      writing = { keep = keep, over = over }
       advance(math.huge)
     end
 

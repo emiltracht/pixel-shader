@@ -699,6 +699,28 @@ part("an animation from a newer version", function()
   settle()
   check("nor written over when undo brings it back", #W.alerts == n + 1 and source.properties("pixel-shader").project == newer and #images(spr.layers) == layers)
   d.close()
+  -- Closed with changes of its own: replacing it is asked, never assumed.
+  for _, pick in ipairs { "Discard my changes", "Replace it" } do
+    source.properties("pixel-shader").project = was
+    d = open()
+    settle()
+    d.click("loop", 2)
+    settle()
+    source.properties("pixel-shader").project = newer
+    local texts = {}
+    W.answer = function(p)
+      for _, w in ipairs(p.widgets) do
+        texts[#texts + 1] = w.text
+        if w.text == pick then return w.onclick() end
+      end
+      error("no " .. pick)
+    end
+    n = #W.alerts
+    d.close()
+    W.answer = nil
+    settle()
+    check("closing asks: " .. pick, #W.alerts == n and (source.properties("pixel-shader").project == newer) == (pick == "Discard my changes"), table.concat(texts, " | "))
+  end
   spr:close()
 end)
 
