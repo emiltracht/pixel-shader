@@ -1305,6 +1305,9 @@ block("gif", 10, [], () => {
   check("gif: a well-formed file whose 3× frames decode pixel for pixel over exactly the loop",
     String.fromCharCode(...gif.slice(0, 6)) === "GIF89a" && gif.at(-1) === 0x3b && decoded.w === w * scale && decoded.h === h * scale && decoded.frames.length === count &&
     decoded.frames.every((px, i) => same(px, upscale(fr[i], w, h, scale))) && decoded.delays.reduce((s, d) => s + d, 0) === 165);
+  // Noise fills the encoder's dictionary, so it starts over within a frame.
+  const rnd = rng(3), noise = [0, 1].map(() => image(96, 96, () => P(Math.floor(rnd() * 200), 80, 40)).data);
+  check("gif: noisy frames decode pixel for pixel", decodeGif(encodeGif(noise, { w: 96, h: 96, loopSeconds: 1 })).frames.every((px, i) => same(px, noise[i])));
 });
 
 block("images", 31, [], () => {
