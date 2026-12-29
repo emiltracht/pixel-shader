@@ -809,6 +809,19 @@ if (!process.env.APP) {
   // Other art open (the start tab gets a sprite of its own): only the tab goes.
   const stays = await openHere("e2e-stays");
   const staysTab = await front();
+  // A sprite saved by a newer version isn't opened: exporting it would lose what this one doesn't know.
+  {
+    const tabsBefore = await tabs();
+    const s = await aseprite();
+    await win.evaluate(`location.hash = "aseprite=${s.link}"`);
+    await s.message("hello");
+    const project = B.docToProject(first.doc, first.cels).replace('"behaviour":"leaves"', '"behaviour":"fromthefuture"');
+    s.send({ ...sprite(project), name: "e2e-newer" }, [sky, canopy]);
+    await until("the app to refuse it", async () => (await win.evaluate("document.body.innerText")).includes("animated with a newer version of Pixel Shader. Update the app to open it."));
+    assert.deepEqual(await tabs(), tabsBefore, "it opened all the same");
+    s.ws.close();
+    step("a sprite animated with a newer version isn't opened, and says to update the app");
+  }
   const drops = await openHere("e2e-drops");
   const dropsTab = await front();
   assert.notEqual(dropsTab, staysTab);

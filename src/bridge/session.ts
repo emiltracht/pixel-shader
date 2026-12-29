@@ -548,7 +548,9 @@ async function receiveSprite(head: SpriteHeader, blobs: Uint8Array[]) {
   if (live?.image) project = docToProject(live, cels);
   // Exporting it from here would lose what this version doesn't know.
   else if (isNewer(project)) {
-    return useBridge.setState({ status: "error", error: `This sprite was animated with a newer version of Pixel Shader. ${DESKTOP ? "Update the app" : "Reload this page"} to open it.` });
+    const error = `This sprite was animated with a newer version of Pixel Shader. ${DESKTOP ? "Update the app" : "Reload this page"} to open it.`;
+    s.fail(error);
+    return useBridge.setState({ status: "error", error });
   }
   const { doc, cels: fresh, notes } = spriteToDoc({ ...head, project }, blobs);
   cels = fresh;
