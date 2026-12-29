@@ -152,6 +152,9 @@ export function setBelow(b: Uint32Array | null) {
   below = b;
 }
 export const belowNow = () => below;
+/** Whether a zone's drawing depends on what's below its layer: an emitter's particles fade into it, a blend mode works on it. */
+export const readsBelow = (z: Zone) =>
+  z.visible && ((z.behaviour === "particles" && param(z.params, getBehaviour("particles"), "style") === 1) || (z.blend ?? "normal") !== "normal");
 
 /**
  * `c` part of the way (level 1 to STEPS) into `behind` at pixel `q`. A
