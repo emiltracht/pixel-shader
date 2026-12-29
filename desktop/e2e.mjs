@@ -27,7 +27,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
@@ -60,6 +60,17 @@ await build({
 });
 const B = await import(pathToFileURL(join(tmp, "bridge.mjs")).href);
 
+// An older extension in an Aseprite of its own, as the app finds it at launch.
+const extensionDir = join(tmp, "config/aseprite/extensions/pixel-shader");
+const shippedExtension = JSON.parse(readFileSync(join(here, "web/extension.json"), "utf8"));
+const inAseprite = (f) => readFileSync(join(extensionDir, f), "utf8");
+const older = { "package.json": shippedExtension.files["package.json"].replace(`"version": "${shippedExtension.version}"`, '"version": "0.0.1"'),
+  "plugin.lua": shippedExtension.files["plugin.lua"].slice(-2000) + "-- old", "config.lua": `return { appUrl = "${shippedExtension.files["plugin.lua"].match(/appUrl = "([^"]*)"/)[1]}" }`, "__pref.lua": "mine" };
+if (!process.env.APP) {
+  mkdirSync(extensionDir, { recursive: true });
+  for (const [f, text] of Object.entries(older)) writeFileSync(join(extensionDir, f), text);
+}
+
 // ---- the app (writing its token for the extension under $XDG_CONFIG_HOME)
 const profile = join(tmp, "profile");
 const tokenFile = join(tmp, "config/Pixel Shader/aseprite-link");
@@ -78,6 +89,7 @@ createInterface({ input: app.stdout }).on("line", (line) => {
   if (line.startsWith("asked ")) asked.push(line.slice(6));
   if (line === "quitAndInstall") (installed = true), installs++;
   if (line.startsWith("openExternal ")) opened.push(line.slice(13));
+  if (line.startsWith("openPath ")) opened.push(line.slice(9));
   if (line === "pasted") pasted++;
   if (line === "crashed") crashes++;
   const m = line.match(/^request (\S+) (\S+)$/);
@@ -126,6 +138,23 @@ const token = await until("the token for the extension", () => existsSync(tokenF
 assert.equal(token.length, 32);
 assert.equal(statSync(tokenFile).mode & 0o777, 0o600);
 step("the app wrote the extension's token (32 bytes, only for this user)");
+
+if (!process.env.APP) {
+  await until("the question about the extension", () => asked.includes("Keep the Aseprite extension up to date?"));
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(inAseprite("plugin.lua"), older["plugin.lua"], "Not Now updated it all the same");
+  assert.deepEqual(await evaluate("pixelShaderDesktop.extension()"), { shipped: shippedExtension.version, installed: "0.0.1", keep: false });
+  assert.deepEqual(await evaluate("pixelShaderDesktop.keepExtension(true)"), { shipped: shippedExtension.version, installed: shippedExtension.version, keep: true });
+  for (const f of ["plugin.lua", "package.json", "LICENSE"]) assert.equal(inAseprite(f), shippedExtension.files[f], f);
+  assert.equal(inAseprite("__pref.lua"), "mine");
+  await until("the editor to say so", async () => (await pageText()).includes("The Aseprite extension is up to date. Restart Aseprite"));
+  rmSync(extensionDir, { recursive: true });
+  assert.equal(await evaluate("pixelShaderDesktop.updateExtension()"), "opened");
+  await until("Aseprite to be handed the extension", () => opened.some((p) => p.endsWith("pixel-shader.aseprite-extension")));
+  assert.ok(!existsSync(extensionDir), "it put back an extension that was removed");
+  opened.length = 0;
+  step("an older extension in Aseprite: asked about once, updated when wanted, and never put back after it was removed");
+}
 
 // A downloaded update: main.mjs sends it to the editors (e2e-app.mjs plays the updater).
 const restart = `[...document.querySelectorAll("button")].find((b) => b.textContent.trim() === "Restart to update")`;

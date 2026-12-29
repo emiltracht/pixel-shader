@@ -9,6 +9,7 @@ import { writeFile } from "node:fs/promises";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { replaceAppImage, stagedFor } from "./appimage.mjs";
+import { asepriteFolder, installedExtension, keepSetting, shippedExtension, updateExtension } from "./extension.mjs";
 import { recentFiles } from "./recent.mjs";
 import { PORT, startRelay } from "./relay.mjs";
 import { offerOnMac } from "./updates.mjs";
@@ -34,6 +35,9 @@ const PERMITTED = new Set(["clipboard-read", "clipboard-sanitized-write", "fulls
 const TOKEN_FILE = join(app.getPath("appData"), "Pixel Shader", "aseprite-link");
 /** Where the extension starts the app from when it isn't running: the .app on macOS, the AppImage or .exe elsewhere. */
 const LAUNCH_FILE = join(app.getPath("appData"), "Pixel Shader", "aseprite-app");
+
+/** Aseprite's folder, for updating the extension in it. Packaged only: a dev run leaves the person's own alone. */
+export const aseprite = { folder: app.isPackaged ? asepriteFolder(app.getPath("appData")) : null };
 
 const ours = (url) => url === ORIGIN || url.startsWith(`${ORIGIN}/`);
 /** The editor itself, rather than one of the app's other pages (guide, legal pages). */
@@ -478,6 +482,8 @@ function watchForUpdates() {
 let recentList = () => [];
 let recentRead = async () => null;
 let recentAdd = async () => false;
+/** Updates the Aseprite extension, asking the first time (set once the app is ready). */
+let keepExtension = async () => {};
 
 /** File › Open…: the files picked go on the recent list, and to the editor to open. */
 async function openFromMenu(w) {
@@ -622,6 +628,85 @@ else {
     });
     return ["save", "cancel", "discard"][response];
   });
+  // The Aseprite extension (extension.mjs), kept up to date once the person said so.
+  const keep = keepSetting(join(app.getPath("userData"), "aseprite-extension.json"));
+  const shipped = () => shippedExtension(join(WEB, "extension.json"));
+  /** What an update did, until an editor has said so. */
+  let news = null;
+  const updateNow = () => {
+    try {
+      return aseprite.folder ? updateExtension(aseprite.folder, shipped()) : "none";
+    } catch (err) {
+      console.warn("Aseprite extension:", err);
+      return "failed";
+    }
+  };
+  const tell = (what) => {
+    if (what !== "updated" && what !== "failed") return;
+    news = what;
+    for (const win of editors.keys()) win.webContents.send("extension-news");
+  };
+  /** Asks once, when there's an older copy to update; after that, it's the switch in Settings. */
+  keepExtension = async (win) => {
+    try {
+      if (keep.get() === null && aseprite.folder) {
+        const { version } = shipped(), have = installedExtension(aseprite.folder, shipped());
+        if (!have?.old) return;
+        await new Promise((res) => (win.isVisible() ? res() : win.once("show", res)));
+        const { response } = await dialog.showMessageBox(win, {
+          type: "question",
+          message: "Keep the Aseprite extension up to date?",
+          detail: `Pixel Shader can replace the one in Aseprite with each new version. You have ${have.version}; the new one is ${version}.`,
+          buttons: ["Keep Up to Date", "Not Now"],
+          defaultId: 0,
+          cancelId: 1,
+        });
+        keep.set(response === 0);
+      }
+      if (keep.get()) tell(updateNow());
+    } catch (err) {
+      console.warn("Aseprite extension:", err);
+    }
+  };
+  const extensionState = () => {
+    if (!aseprite.folder) return null;
+    try {
+      const { version } = shipped(), have = installedExtension(aseprite.folder, shipped());
+      return { shipped: version, installed: have?.ours ? have.version : null, keep: keep.get() === true };
+    } catch (err) {
+      console.warn("Aseprite extension:", err);
+      return null;
+    }
+  };
+  ipcMain.handle("extension", (e) => (fromApp(e) ? extensionState() : null));
+  ipcMain.handle("extension-keep", (e, value) => {
+    if (!fromApp(e)) return null;
+    keep.set(value === true);
+    if (value === true) tell(updateNow());
+    return extensionState();
+  });
+  ipcMain.handle("extension-update", async (e) => {
+    if (!fromApp(e)) return "failed";
+    const done = updateNow();
+    if (done === "updated" || done === "current") return done;
+    // Not there, not one to replace, or its folder can't be written: Aseprite installs it.
+    try {
+      const file = join(app.getPath("userData"), "pixel-shader.aseprite-extension");
+      await writeFile(file, readFileSync(join(WEB, "pixel-shader.aseprite-extension")));
+      const failed = await shell.openPath(file);
+      if (failed) throw new Error(failed);
+      return "opened";
+    } catch (err) {
+      console.warn("Aseprite extension:", err);
+      return "failed";
+    }
+  });
+  ipcMain.handle("extension-news", (e) => {
+    if (!fromApp(e)) return null;
+    const what = news;
+    news = null;
+    return what;
+  });
   /** Project files saved this run: Save writes to one of these again without asking; any other path asks. */
   const savedPaths = new Set();
   ipcMain.handle("save-file", async (e, path, name, bytes) => {
@@ -679,7 +764,7 @@ else {
     session.defaultSession.setPermissionRequestHandler((_c, permission, done, { requestingUrl }) =>
       done(PERMITTED.has(permission) && ours(requestingUrl)));
     session.defaultSession.setPermissionCheckHandler((_c, permission, origin) => PERMITTED.has(permission) && ours(origin));
-    openEditor(null);
+    keepExtension(openEditor(null));
     const token = randomBytes(32);
     // macOS keeps the app running with no window: bring back the latest session Aseprite still has open.
     app.on("activate", () => {

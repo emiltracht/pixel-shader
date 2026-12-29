@@ -35,7 +35,7 @@
   },
   "build": {
     "appId": "com.pixel-shader.desktop",
-    "files": ["main.mjs", "aiModel.mjs", "appimage.mjs", "updates.mjs", "preload.cjs", "recent.mjs", "relay.mjs", "web/**/*", "icons/linux/512x512.png"],
+    "files": ["main.mjs", "aiModel.mjs", "appimage.mjs", "extension.mjs", "updates.mjs", "preload.cjs", "recent.mjs", "relay.mjs", "web/**/*", "icons/linux/512x512.png"],
     "asarUnpack": ["node_modules/onnxruntime-node/bin/**"],
     "extraResources": [{ "from": "models", "to": "models", "filter": ["*.onnx"] }],
     "artifactName": "Pixel-Shader-${arch}.${ext}",

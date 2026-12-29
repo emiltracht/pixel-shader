@@ -4,7 +4,7 @@
 // every window, the way quitting would drop what wasn't saved; after
 // "install-fails" the next install is electron-updater's own, which fails with
 // nothing downloaded (as one into a folder the user can't write to does), and
-// opening a website prints "openExternal <url>";
+// opening a website prints "openExternal <url>", and a file "openPath <path>";
 // "<paste-as-layer|paste|paste-text|ctrl-shift-v> <devtools target id>" puts an
 // image (or text) on the clipboard and pastes it into that page, as the menu's
 // Paste as Layer does, a plain paste, or the keys pressed, then prints "pasted";
@@ -24,7 +24,10 @@ import { writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
-import { openEditor, pasteAsLayer, setUpdate } from "./main.mjs";
+import { aseprite, openEditor, pasteAsLayer, setUpdate } from "./main.mjs";
+
+// Never the person's own Aseprite: a folder of e2e.mjs's.
+aseprite.folder = join(process.env.XDG_CONFIG_HOME, "aseprite");
 
 app.on("session-created", (s) =>
   s.webRequest.onBeforeRequest((d, done) => {
@@ -43,6 +46,7 @@ updater.autoUpdater.quitAndInstall = function () {
   console.log("quitAndInstall");
   for (const win of BrowserWindow.getAllWindows()) win.webContents.reload();
 };
+shell.openPath = async (path) => (console.log(`openPath ${path}`), "");
 shell.openExternal = async (url) => console.log(`openExternal ${url}`);
 let answer = 1;
 let held = null;

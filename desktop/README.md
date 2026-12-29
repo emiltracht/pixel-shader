@@ -96,6 +96,28 @@ instead of opening Aseprite's copy in a new one.
 The relay on the internet still only ever sees sealed messages, and in the
 desktop app no message leaves the computer at all.
 
+## The extension in Aseprite
+
+The app ships the newest extension (`build.mjs` puts its files in
+`web/extension.json`) and writes it over an older copy in Aseprite's folder
+(`extension.mjs`). It asks the first time it finds one; after that it's the
+switch in *Settings › Editor*. The answer is in `aseprite-extension.json` in
+the app's data folder.
+
+- It only replaces the published extension, in a plain folder, when it's older.
+  It never installs one that isn't there or was removed, never goes back a
+  version, and leaves links, copies from the repository and other builds alone.
+- Each file is written in full next to the old one and renamed over it,
+  `package.json` (the version) last, so one that stops partway is done again at
+  the next launch. `__pref.lua` (the person's settings) isn't touched. Lua files
+  of a copy from before 0.9.9 stay: an Aseprite that's running may still read them.
+- Aseprite uses the new one from its next start.
+- *Install in Aseprite* (or *Update*, when a sprite comes from one that's too
+  old) opens the `.aseprite-extension` file in Aseprite when there's none to
+  replace, or it can't be written.
+
+Only a packaged app does this: `npm run start` leaves your Aseprite alone.
+
 ## Updates
 
 A packaged build checks
