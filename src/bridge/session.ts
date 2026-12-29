@@ -188,47 +188,113 @@ function wsUrl(relay: string, sid: string) {
   return `${relay.replace(/^http/, "ws").replace(/\/+$/, "")}/s/${sid}?role=web`;
 }
 
+const isSame = (link: ReturnType<typeof parseLink>) =>
+  !!saved && link?.sid === saved.sid && link.key === saved.key && link.relay === saved.relay;
+
+/** The link out of the address bar (and history). */
+const clearHash = () => history.replaceState(null, "", location.pathname + location.search);
+
+/**
+ * The desktop app: every sprite opens in a tab of the one window, so a link can come while the
+ * session before it is still at work. Those wait here, in order.
+ */
+const waiting: URLSearchParams[] = [];
+let waitTimer = 0;
+/** When this session's link was taken, or its Aseprite last sent something. */
+let heard = 0;
+/** How long a session that sends nothing keeps the next one waiting for its sprite. */
+const SPRITE_WAIT = 15_000;
+
+/** Whether this session can't be left yet: Aseprite is writing its export, or its sprite is on the way. */
+function held() {
+  const { tabId, status } = useBridge.getState();
+  return !!pendingExport || !!loading ||
+    (!!saved && !tabId && (status === "connecting" || status === "connected") && Date.now() - heard < SPRITE_WAIT);
+}
+
+function takeWaiting() {
+  window.clearTimeout(waitTimer);
+  if (!started || !waiting.length) return;
+  if (!held()) switchLink(waiting.shift()!);
+  if (waiting.length) waitTimer = window.setTimeout(takeWaiting, 200);
+}
+
+/** The desktop app: main.mjs handed over a link (it checked it), with `show` when it was asked for in Aseprite. */
+function onDesktopLink(hash: URLSearchParams) {
+  if (!isSame(parseLink(hash))) {
+    const known = waiting.findIndex((h) => h.get("aseprite") === hash.get("aseprite"));
+    if (known < 0) waiting.push(hash);
+    return takeWaiting();
+  }
+  const s = useStore.getState();
+  const tabId = saved!.tabId;
+  if (hash.has("show") && tabId && loading !== saved) {
+    if (s.tabs.some((t) => t.id === tabId)) {
+      if (s.activeTab !== tabId) s.switchTab(tabId);
+    } else if (!pendingExport) {
+      // Its tab was closed: ask Aseprite for the sprite again.
+      saved!.tabId = null;
+      return switchLink(hash);
+    }
+  }
+  // A healthy connection stays, and so does the tab it's opening.
+  if (loading !== saved && ws?.readyState !== WebSocket.OPEN) switchLink(hash);
+}
+
+if (DESKTOP) {
+  // From the start, not from startBridge: a second link mustn't replace one that came while the
+  // saved tabs were still being restored.
+  const take = (url: string) => {
+    const hash = new URLSearchParams(new URL(url).hash.slice(1));
+    if (!hash.has("aseprite")) return;
+    clearHash();
+    onDesktopLink(hash);
+  };
+  window.addEventListener("hashchange", (e) => take(e.newURL));
+  take(location.href);
+}
+
 /** Pick up a link from the address bar (or one this tab already had). Call once the saved tabs are restored. */
 export function startBridge() {
   if (started) return;
   started = true;
+  if (DESKTOP) return void (waiting.length ? takeWaiting() : takeLink(new URLSearchParams()));
   // A browser may hand a new link to a tab that's already open, which only
   // changes the fragment and doesn't reload the page.
   window.addEventListener("hashchange", () => {
     const hash = new URLSearchParams(location.hash.slice(1));
     if (!hash.has("aseprite")) return;
     const link = parseLink(hash);
-    const same = !!saved && link?.sid === saved.sid && link.key === saved.key && link.relay === saved.relay;
+    const same = isSame(link);
     // Another page could swap the link of a tab it opened: a damaged link
     // leaves a live one alone, and a different one asks first.
-    if (saved && (!link || (!same && !window.confirm("Connect this tab to a new Aseprite session? The current link will close.")))) {
-      history.replaceState(null, "", location.pathname + location.search);
-      return;
-    }
+    if (saved && (!link || (!same && !window.confirm("Connect this tab to a new Aseprite session? The current link will close.")))) return clearHash();
     // The same link again (Open browser in Aseprite) keeps a healthy connection, or the tab it's opening.
-    if (same && (loading === saved || ws?.readyState === WebSocket.OPEN)) {
-      history.replaceState(null, "", location.pathname + location.search);
-      return;
-    }
-    const old = ws;
-    ws = null;
-    old?.close();
-    window.clearInterval(pingTimer);
-    window.clearTimeout(retryTimer);
-    retry = 0;
-    pendingExport?.(false, "A new link from Aseprite took over.");
-    pendingExport = null;
-    takeLink();
+    if (same && (loading === saved || ws?.readyState === WebSocket.OPEN)) return clearHash();
+    switchLink(hash);
   });
-  takeLink();
+  takeLink(new URLSearchParams(location.hash.slice(1)));
 }
 
-async function takeLink() {
-  const hash = new URLSearchParams(location.hash.slice(1));
+/** Leaves the session this window has for the one in `hash`. */
+function switchLink(hash: URLSearchParams) {
+  const old = ws;
+  ws = null;
+  old?.close();
+  window.clearInterval(pingTimer);
+  window.clearTimeout(retryTimer);
+  retry = 0;
+  pendingExport?.(false, "A new link from Aseprite took over.");
+  pendingExport = null;
+  takeLink(hash);
+}
+
+async function takeLink(hash: URLSearchParams) {
+  heard = Date.now();
   let resuming = false;
   if (hash.has("aseprite")) {
-    // Out of the address bar (and history) before anything else.
-    history.replaceState(null, "", location.pathname + location.search);
+    // Out of the address bar before anything else.
+    clearHash();
     const link = parseLink(hash);
     if (!link) return useBridge.setState({ active: true, status: "error", error: "That link from Aseprite is damaged. Run the command in Aseprite again." });
     // The same session sent again (Open browser in Aseprite) keeps its tab, and so does
@@ -360,6 +426,7 @@ async function onPacket(packet: Uint8Array) {
     // Not sealed with our key (not from our Aseprite), or taken before. Ignore it.
     return;
   }
+  heard = Date.now();
   keepReceived(saved.sid, channel.received);
   if (!whole) return;
   const { header, blobs } = decodeMessage(whole);

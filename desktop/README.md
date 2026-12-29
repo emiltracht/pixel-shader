@@ -32,7 +32,9 @@ the root `npm test` never download Electron. It uses the root's
 - `main.mjs` serves `web/` from `app://pixel-shader/` (a real origin, so
   workers and storage behave as on the website), keeps pages on it, opens
   websites in the browser, and allows only the clipboard and fullscreen.
-  Each Aseprite session gets a window of its own. On Windows and Linux there
+  There's one editor window: each sprite sent from Aseprite opens in a new
+  tab of it, and the window follows the latest session (*Show app* in Aseprite
+  brings an earlier one that's still open back to its tab). On Windows and Linux there
   is no menu, so Alt, Alt+W and Ctrl+W reach the editor, and Ctrl+Shift+V
   pastes as a layer (Chromium would paste text only). macOS gets a full menu
   bar (File, Edit, Zone, View, Playback, Window, Help), built from what the
@@ -42,9 +44,7 @@ the root `npm test` never download Electron. It uses the root's
 - Closing a window closes its art, as in any art app: each tab with unsaved
   edits asks *Save*, *Cancel* or *Don't Save* (`src/closing.ts`; on a tab
   from Aseprite, *Export to Aseprite*), then autosave lets go of its tabs, so
-  the next launch starts on the start screen. Editor windows share one
-  autosave, as browser tabs do on the website, so a tab another window has
-  open too stays, with that window. After a crash or a restart into an
+  the next launch starts on the start screen. After a crash or a restart into an
   update, autosave brings the tabs back, and they count as unsaved.
 - `preload.cjs` gives the editor `window.pixelShaderDesktop`: the update
   button (in the header and on the start screen), and the autosave each
