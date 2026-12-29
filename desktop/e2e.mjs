@@ -3,7 +3,8 @@
 // plays Aseprite over the local relay: it hands over a link sealed with the
 // app's token, gets the app's sealed hello, sends a sprite, sees it open in
 // the app, exports it back; a second session opens in a tab of the same window,
-// and Show app brings the first one's tab back; (other windows here are opened by
+// and Show app brings the first one's tab back; closing its window in Aseprite closes
+// the sprite's tab, or the window with nothing else in it; (other windows here are opened by
 // e2e-app.mjs: the app itself keeps to one);
 // closing a window asks about each unsaved tab (Cancel keeps it open, Save
 // writes the project file) and lets go of its tabs; a
@@ -761,6 +762,122 @@ if (!process.env.APP) {
   // For quitting (below): the window it asks first has an unsaved edit.
   await paste("paste-as-layer", third.id);
   await until("the pasted layer", () => third.evaluate(`/\\bPasted\\b/.test(document.body.innerText)`));
+}
+
+// Closing its window in Aseprite closes the sprite here (the extension asks about what that would
+// lose: link-test.lua): only its tab while other art is open, the whole window when there's none.
+if (!process.env.APP) {
+  const win = await openWindow();
+  const openHere = async (name, message = sprite(B.docToProject(first.doc, first.cels)), art = [sky, canopy]) => {
+    const s = await aseprite();
+    await win.evaluate(`location.hash = "aseprite=${s.link}"`);
+    await s.message("hello");
+    s.send({ ...message, name }, art);
+    await until(`${name} to open`, async () => (await win.evaluate("document.body.innerText")).includes(`Opened ${name} from Aseprite`));
+    return s;
+  };
+  const tabs = () => win.evaluate(`[...document.querySelectorAll('[role="tab"]')].map((t) => t.dataset.tab)`);
+  const front = () => win.evaluate(`document.querySelector('[role="tab"][aria-selected="true"]').dataset.tab`);
+  const open = async () => (await pages()).some((p) => p.id === win.id);
+  /** What Aseprite last heard closing would lose. */
+  const risk = (s) => {
+    const { edited, layers } = s.received.filter((m) => m.header.t === "edited").at(-1)?.header ?? {};
+    return `${edited ? "edits" : ""}${layers ? "+layers" : ""}`;
+  };
+  const risks = (s, want) => until(`Aseprite to hear "${want}"`, () => risk(s) === want);
+  /** An edit: the document's name. */
+  const edit = async (name) => {
+    await win.evaluate(`document.querySelector('[role="tab"][aria-selected="true"]').dispatchEvent(new MouseEvent("dblclick", { bubbles: true }))`);
+    await until("the name field", () => win.evaluate(`!!document.querySelector('[role="tab"] input')`));
+    await win.evaluate(`(() => { const i = document.querySelector('[role="tab"] input'); i.value = ${JSON.stringify(name)}; i.dispatchEvent(new FocusEvent("focusout", { bubbles: true })); })()`);
+    await until("the edit", async () => (await win.evaluate("document.querySelector('[role=\"tab\"][aria-selected=\"true\"]').innerText")).includes(name));
+  };
+  const count = (s, t) => s.received.filter((m) => m.header.t === t).length;
+  /** Asks to close, which it doesn't: something would be lost. */
+  const kept = async (s, message, why) => {
+    const n = count(s, "kept");
+    s.send({ t: "close", ...message });
+    await until(`an answer (${why})`, () => count(s, "kept") > n || count(s, "closed"));
+    assert.ok(count(s, "kept") > n && (await open()) && s.peers?.web, `closed although ${why}`);
+  };
+  const written = async (s, id) => {
+    s.send({ t: "export", id });
+    await until("the export", () => s.received.some((m) => m.header.t === "result" && m.header.id === id));
+    s.send({ t: "applied", id, ok: true, message: `Added ${id}` });
+  };
+
+  // Other art open (the start tab gets a sprite of its own): only the tab goes.
+  const stays = await openHere("e2e-stays");
+  const staysTab = await front();
+  const drops = await openHere("e2e-drops");
+  const dropsTab = await front();
+  assert.notEqual(dropsTab, staysTab);
+  assert.equal(risk(drops), "", "a sprite just opened counts as edited");
+  await edit("renamed");
+  await risks(drops, "edits");
+  await kept(drops, {}, "it has edits nobody was asked about");
+  drops.send({ t: "asking" });
+  await new Promise((r) => setTimeout(r, 300));
+  await edit("renamed again");
+  await kept(drops, { discard: true }, "it was edited after the question");
+  drops.send({ t: "asking" });
+  drops.send({ t: "close", discard: true });
+  await until("its tab to close", async () => !(await tabs()).includes(dropsTab));
+  assert.ok((await tabs()).includes(staysTab) && (await open()), "more than the sprite's tab closed");
+  await until("the link to end", () => count(drops, "closed") === 1 && drops.peers?.web === false);
+  stays.ws.close();
+  drops.ws.close();
+  step("closed in Aseprite with other art open: only the sprite's tab closes, without the changes that were asked about, never newer ones");
+
+  // On its own: exported first, then the window goes. A still picture with no animation, so
+  // nothing but the link remembers across a reload that it was edited.
+  app.stdin.write("answer 2\n"); // tabs autosave brought back ask
+  const still = sprite(null);
+  const s = await openHere("e2e-last", { ...still, layers: [still.layers[0]] }, [sky]);
+  const mine = await front();
+  for (const id of (await tabs()).filter((t) => t !== mine)) {
+    await win.evaluate(`document.querySelector('[role="tab"][data-tab="${id}"] button[aria-label^="Close"]').click()`);
+    await until("the tab to close", async () => !(await tabs()).includes(id));
+  }
+  await win.evaluate(`document.querySelector('[role="tab"][data-tab="${mine}"]').click()`);
+  const reload = async () => {
+    await new Promise((r) => setTimeout(r, 1500)); // autosaved
+    const n = count(s, "hello");
+    await win.call("Page.reload");
+    await until("the link after a reload", () => count(s, "hello") > n);
+    assert.equal(s.received.filter((m) => m.header.t === "hello").at(-1).header.needSprite, false);
+  };
+  await edit("edited");
+  await risks(s, "edits");
+  await reload();
+  assert.equal(risk(s), "edits", "a reload forgot that the sprite doesn't have the edits");
+  await kept(s, {}, "it was edited before a reload");
+  await written(s, "one");
+  await risks(s, "");
+  await reload();
+  assert.equal(risk(s), "", "a reload forgot that the sprite has the edits");
+
+  // A layer added here isn't in the sprite after an export either. (A paste of its own, not the clipboard's.)
+  await win.evaluate(`(async () => {
+    const c = new OffscreenCanvas(4, 4);
+    c.getContext("2d").fillRect(0, 0, 4, 4);
+    const data = new DataTransfer();
+    data.items.add(new File([await c.convertToBlob()], "layer.png", { type: "image/png" }));
+    window.dispatchEvent(new Event("paste-as-layer"));
+    window.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data }));
+  })()`);
+  await risks(s, "edits+layers");
+  await written(s, "two");
+  await risks(s, "+layers");
+  await kept(s, {}, "it has a layer the sprite doesn't");
+  const n = asked.length;
+  s.send({ t: "asking" });
+  s.send({ t: "close", discard: true });
+  await until("the window to close", async () => !(await open()));
+  assert.equal(asked.length, n, `asked again: ${asked.slice(n)}`);
+  win.cdp.close();
+  s.ws.close();
+  step("closed in Aseprite with nothing else open: a reload and an export keep track of what the sprite has, then the window closes");
 }
 
 if (process.env.SHOT) {
