@@ -5,14 +5,14 @@
 //
 //   SHOTS=dir   keeps pictures of the window there
 //   QUICK=1     every fourth mode
-import { execFileSync } from "node:child_process";
+//   SHARDS=2 SHARD=0   every second part of window-test.lua only (npm test runs both halves side by side)
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { makeSampleDoc } from "../src/sample";
 import { docToAse, writeAse } from "../src/aseWrite";
-import { findAseprite } from "./find-aseprite";
+import { findAseprite, runAseprite } from "./find-aseprite";
 import { compiledEngine } from "./test-checks";
 
 export async function run() {
@@ -32,13 +32,13 @@ export async function run() {
     writeFileSync(join(dir, "exported.aseprite"), await writeAse(docToAse(sample, 1)));
     writeFileSync(join(dir, "scene.bin"), new Uint8Array(px.buffer, px.byteOffset, px.byteLength));
     const q = (s: string) => JSON.stringify(s);
-    writeFileSync(join(dir, "run.lua"), `ROOT, EXT, DATA, OUT, SHOTS, QUICK, EXPORTED, SCENE = ${q(process.cwd())}, ${q(ext)}, ${q(data)}, ${q(join(dir, "out.txt"))}, ${q(process.env.SHOTS ?? "")}, ${!!process.env.QUICK}, ${q(join(dir, "exported.aseprite"))}, { ${q(join(dir, "scene.bin"))}, ${w}, ${h} }
+    writeFileSync(join(dir, "run.lua"), `ROOT, EXT, DATA, OUT, SHOTS, QUICK, SHARDS, SHARD, EXPORTED, SCENE = ${q(process.cwd())}, ${q(ext)}, ${q(data)}, ${q(join(dir, "out.txt"))}, ${q(process.env.SHOTS ?? "")}, ${!!process.env.QUICK}, ${Number(process.env.SHARDS ?? 1)}, ${Number(process.env.SHARD ?? 0)}, ${q(join(dir, "exported.aseprite"))}, { ${q(join(dir, "scene.bin"))}, ${w}, ${h} }
 dofile(ROOT .. "/scripts/lua/window-test.lua")`);
     let printed = "";
     try {
-      printed = execFileSync(bin, ["-b", "--script", join(dir, "run.lua")], { stdio: "pipe", encoding: "utf8" });
+      printed = await runAseprite(bin, join(dir, "run.lua"));
     } catch (e) {
-      printed = String((e as { stdout?: string }).stdout ?? e);
+      printed = String(e);
     }
     const out = existsSync(join(dir, "out.txt")) ? readFileSync(join(dir, "out.txt"), "utf8") : "";
     const done = out.includes("done\n");

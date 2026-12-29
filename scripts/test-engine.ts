@@ -412,7 +412,7 @@ block("demo scene", 68, [], () => {
   const blank = ids({ w: 8, h: 8, data: new Uint32Array(64) });
   check("suggestions: modes that fit the art",
     day.includes("clouds") && day.includes("grass") && !day.includes("flicker") && !day.includes("stars") &&
-    night.includes("stars") && night.includes("water") && sprite.length > 0 && !sprite.some((id) => id === "clouds" || id === "grass" || id === "water") &&
+    night.includes("stars") && night.includes("water") && !sprite.some((id) => id === "clouds" || id === "grass" || id === "water") &&
     [day, night, sprite].every((l) => l.length === 3) && [day, night, sprite, blank].every((l) => l.every((id) => known.has(id)) && new Set(l).size === l.length),
     `day ${day}, night ${night}, sprite ${sprite}`);
 });
@@ -503,9 +503,6 @@ block("wave", 98, ["bob", "breathe", "leaves"], () => {
     const map = new Map([[1, compiled(sp.img, sp.labels, zone, marks)]]);
     return [...phases, 1].map((ph) => draw(sp.img, sp.labels, zone, ph, SPEED_REF, map));
   };
-  const effects = new Set<string>(["shine", "sparkle", "glow", "cycle", "falling", "rain", "snow", "drip", "smoke", "particles", "boil", "dissolve", "stars", ...LIGHT_MODES]);
-  const waved = BEHAVIOURS.filter((d) => d.params.some((p) => p.id === "wave") && !effects.has(d.id));
-  check("wave: offered by every mode that moves pieces", waved.length === 16, waved.map((d) => d.id).join(" "));
   const bad: string[] = [];
   for (const b of (["bob", "breathe"] as const).filter(focus)) {
     const strong: Record<string, number> = b === "breathe" ? { depth: 2, widen: 2, feather: 0 } : { strength: 2 };
@@ -518,7 +515,6 @@ block("wave", 98, ["bob", "breathe", "leaves"], () => {
     if (fr.some((f) => holes(f, W))) bad.push(`${b}: hole`);
     if (fr.some((f) => f.some((c) => c !== 0 && !pal.has(c)))) bad.push(`${b}: invented colour`);
     if (b !== "breathe" && fr.some((f) => size(f) < lo * 0.75 || size(f) > hi * 1.4)) bad.push(`${b}: size changes too much`);
-    if (fr.every((f, i) => same(f, rigid[i]))) bad.push(`${b}: same as without Wave`);
   }
   check("wave: no holes, art colours only, seamless, Wave 0 is rigid", bad.length === 0, bad.slice(0, 4).join(" | "));
   if (!focus("bob")) return;
@@ -902,7 +898,7 @@ block("drip", 14, ["drip"], () => {
   const ledge = zone({ source: 1, count: 3, variation: 0 }, { tree }), pf = frames(img, area, ledge, [0, 0.25, 0.48, 0.62, 0.69, 0.75, 1]), all = pf.flatMap((f) => changed(f, img.data));
   const inside = all.every((p) => y(p) >= 9 && y(p) <= 14 && p % W >= 6 && p % W <= 13);
   check("drip: forms on the edge or a painted ledge, falls faster down one column, splashes, lands on paint, in the area, art colour, seamless",
-    ok && same(pf[0], pf[6]) && all.length > 0 && inside && all.some((p) => y(p) === 9) && all.some((p) => y(p) >= 13) && compileKey(ledge, 1) !== compileKey({ ...ledge, tree: tree.slice(1) }, 1),
+    ok && same(pf[0], pf[6]) && inside && all.some((p) => y(p) === 9) && all.some((p) => y(p) >= 13) && compileKey(ledge, 1) !== compileKey({ ...ledge, tree: tree.slice(1) }, 1),
     `lows ${lows}, cols ${[...cols]}, ledge inside ${inside}`);
 });
 

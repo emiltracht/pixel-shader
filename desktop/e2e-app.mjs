@@ -16,6 +16,7 @@
 // gave last (the button's index; after "answer hold", or with E2E_ANSWER=hold, it stays up until the next one or its window closes), and a Save dialog the path "save-to <path>" gave;
 // "quit" quits, as ⌘Q does;
 // "window <link>" opens another editor window, with that session or none (the app itself keeps to one);
+// "answer-within <ms>": how long main.mjs waits for a window to save before an update, instead of 10 s;
 // "stale <devtools target id>" hands main.mjs a reply from that page to an
 // earlier Restart to update, as one that answers late would.
 import { app, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, nativeImage, shell, webContents } from "electron";
@@ -75,6 +76,11 @@ createInterface({ input: process.stdin }).on("line", async (line) => {
   if (what === "answer") {
     answer = Number(target); // "hold": NaN
     if (!Number.isNaN(answer)) held = void held?.(answer);
+    return;
+  }
+  if (what === "answer-within") {
+    const later = globalThis.setTimeout;
+    globalThis.setTimeout = (f, ms, ...args) => later(f, ms === 10_000 ? Number(target) : ms, ...args);
     return;
   }
   if (what === "save-to") return (saveTo = target);

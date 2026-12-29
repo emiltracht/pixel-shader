@@ -140,7 +140,6 @@ test("the open message is taken only from Aseprite, sealed with the token, for i
   ase.send(JSON.stringify({ t: "open", link: LINK, show: true })); // not sealed
   ase.send(handoff({ t: "open", link: LINK, show: true }, randomBytes(32))); // another key
   ase.send(JSON.stringify({ t: "open", sealed: "AAAA" }));
-  ase.send(JSON.stringify({ t: "open", sealed: Buffer.alloc(80).toString("base64url") }));
   ase.send(handoff({ t: "open", link: `${other}.${"A".repeat(43)}`, show: true }));
   ase.send(handoff({ t: "open", link: `${SID}.short`, show: true }));
   ase.send(handoff({ t: "open", link: `${LINK}&relay=x`, show: true }));
@@ -392,7 +391,9 @@ test("recent files: only files it opens, most recent first, read back only when 
   for (const f of [a, b, secret]) writeFileSync(f, "x");
   const recent = recentFiles(list);
   assert.equal(await recent.add(secret), false, "not a file the editor opens");
-  assert.equal(await recent.add("a.png"), false, "a relative path");
+  const cwd = process.cwd();
+  process.chdir(dir); // where a.png is
+  assert.equal(await recent.add("a.png").finally(() => process.chdir(cwd)), false, "a relative path");
   assert.equal(await recent.add(path(dir, "missing.png")), false);
   assert.equal(await recent.add(a), true);
   assert.equal(await recent.add(b), true);

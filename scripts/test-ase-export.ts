@@ -1,5 +1,5 @@
 import { pathToFileURL } from "node:url";
-import { findAseprite } from "./find-aseprite";
+import { findAseprite, runAseprite } from "./find-aseprite";
 import { groupedChecks } from "./test-checks";
 // The .aseprite export, read back by the app's own reader and, when it's
 // installed, opened in Aseprite in batch mode:
@@ -10,7 +10,6 @@ import { groupedChecks } from "./test-checks";
 // - every frame Aseprite draws equals the app's own render, pixel for pixel
 // - repeats are linked cels, frame lengths add up to the loop, a Loop tag
 // Aseprite checks are skipped when it isn't installed (set ASEPRITE to its binary).
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -493,7 +492,7 @@ for i = 1, #spr.frames do
   local f = io.open(${q("f")} .. i, "wb"); f:write(img.bytes); f:close()
 end
   `);
-  execFileSync(bin, ["-b", "--script", join(dir, "t.lua")], { stdio: "ignore" });
+  await runAseprite(bin, join(dir, "t.lua"));
   const [layersLine, info] = readFileSync(join(dir, "info.txt"), "utf8").trim().split("\n");
   check(layersLine === "Source/ Source/Sky Source/Grove/(closed) Source/Grove/Tree(hidden) Source/Grove/Tree [ANIM] Source/Grove/Tree FX [ANIM] Source/Grove/Shade(multiply) " +
     "Source/Ghost(hidden) Source/Bush/(hidden) Source/Bush/Leaf Source/Bush [ANIM]", `Aseprite's layers: ${layersLine}`);
@@ -551,7 +550,7 @@ for _, file in ipairs({ "own", "drawn", "long", "blink" }) do
 end
 o:close()
   `);
-  execFileSync(bin, ["-b", "--script", join(dir, "ext.lua")], { stdio: "ignore" });
+  await runAseprite(bin, join(dir, "ext.lua"));
   const [ownLine, painted, replaced, drawnLine, longLine, blinkLine] = readFileSync(join(dir, "ext.txt"), "utf8").trim().split("\n");
   check(ownLine === "Sky,Tree,Shade,Grove,Ghost(hidden),Leaf,Bush,Rain ids:true edits:0 art:nil", `the extension reads the source layers, and nothing painted on since: ${ownLine}`);
   check(/^painted: Rain( FX)? \[ANIM\]/.test(painted), `painting on an animated layer is noticed: ${painted}`);

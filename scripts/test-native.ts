@@ -9,7 +9,6 @@
 //   QUICK=1            a tenth of those
 //   WHERE=lua          plain Lua only; aseprite: every job there instead of a sixth
 //   TIMES=1            the slowest jobs, in Lua
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -22,7 +21,7 @@ import type { BehaviourId, NodeType, SNode, Zone, ZoneGraph } from "../src/engin
 import * as native from "../src/native/index";
 import { ALL_PRESETS } from "../src/presets";
 import { makeSampleDoc } from "../src/sample";
-import { findAseprite } from "./find-aseprite";
+import { findAseprite, runAseprite } from "./find-aseprite";
 import { compiledEngine } from "./test-checks";
 
 const ONLY = (process.env.ONLY ?? "").split(",").filter(Boolean);
@@ -309,7 +308,7 @@ export async function run() {
       writeFileSync(join(dir, "run.lua"), `local f = io.open(${at("in.json")}, "rb") local text = f:read("a") f:close()
 local out = dofile(${at("driver.lua")})(dofile(${at("engine.lua")}), text)
 f = io.open(${at("out.json")}, "wb") f:write(out) f:close()`);
-      execFileSync(bin, ["-b", "--script", join(dir, "run.lua")], { stdio: "pipe" });
+      await runAseprite(bin, join(dir, "run.lua"));
       compare("in Aseprite", some, JSON.parse(readFileSync(join(dir, "out.json"), "utf8")), true);
     } finally {
       rmSync(dir, { recursive: true, force: true });

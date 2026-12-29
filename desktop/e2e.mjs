@@ -142,8 +142,16 @@ const quit = (code) => {
 process.on("exit", quit);
 
 const devtools = await until("devtools port", () => existsSync(join(profile, "DevToolsActivePort")) && readFileSync(join(profile, "DevToolsActivePort"), "utf8").split("\n")[0]);
-const pages = async () => (await (await fetch(`http://127.0.0.1:${devtools}/json/list`)).json())
-  .filter((t) => t.type === "page" && t.url.startsWith("app://pixel-shader/"));
+/** The app's windows. A request that gets no answer (seen in CI, where it took fetch's own five minutes) is sent again. */
+const pages = async () => {
+  let list;
+  for (let tries = 4; !list; tries--) {
+    list = await fetch(`http://127.0.0.1:${devtools}/json/list`, { signal: AbortSignal.timeout(5000) }).then((r) => r.json()).catch((err) => {
+      if (tries === 1 || err.name !== "TimeoutError") throw err;
+    });
+  }
+  return list.filter((t) => t.type === "page" && t.url.startsWith("app://pixel-shader/"));
+};
 
 /** Chrome DevTools Protocol on one of the app's pages. */
 async function attach(target) {
@@ -171,7 +179,6 @@ let live = firstWindow;
 const pageText = () => evaluate("document.body?.innerText ?? ''");
 
 await until("the app to start", async () => (await evaluate("document.readyState")) === "complete" && (await pageText()).length > 0);
-step(`the app runs from ${await evaluate("location.origin")}`);
 const token = await until("the token for the extension", () => existsSync(tokenFile) && readFileSync(tokenFile));
 assert.equal(token.length, 32);
 assert.equal(statSync(tokenFile).mode & 0o777, 0o600);
@@ -747,7 +754,8 @@ if (part !== "link") {
     await reloaded();
     await reloaded(stuck.evaluate, 0);
     installed = false;
-    const hang = stuck.call("Runtime.evaluate", { expression: "for (const end = Date.now() + 13000; Date.now() < end;);" }).catch(() => {});
+    app.stdin.write("answer-within 3000\n"); // not 10 s, to not sit through it
+    const hang = stuck.call("Runtime.evaluate", { expression: "for (const end = Date.now() + 5500; Date.now() < end;);" }).catch(() => {});
     await sleep(500);
     await evaluate(`window.busy = false; new MutationObserver((_, o) => {
       if (document.body.innerText.includes("Couldn't restart to update: a window is still busy")) (window.busy = true), o.disconnect();
@@ -765,7 +773,7 @@ if (part !== "link") {
     await sleep(1000);
     await evaluate(`${restart}.click()`);
     await until("the update to install", () => installed, 15_000);
-    step("Restart to update gives up on a window that doesn't answer in 10 s and says so, and skips a crashed one");
+    step("Restart to update gives up on a window that doesn't answer in time and says so, and skips a crashed one");
   }
 
   if (part === "tabs") {
@@ -1047,7 +1055,6 @@ if (process.env.SHOT) {
 if (process.env.APP) {
   assert.equal(readFileSync(join(tmp, "config/Pixel Shader/aseprite-app"), "utf8"), process.env.APP);
   step("packaged build: it wrote where the extension starts it from");
-  step("packaged build: the request log is e2e-app.mjs's, so the offline check runs without APP");
   cdp.close();
   ase.ws.close();
   process.exit(0);
