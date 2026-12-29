@@ -38,7 +38,7 @@
 .lp-header nav { gap: clamp(18px, 2.2vw, 42px); }
 .lp-header a, .lp-hint button { min-height: 44px; }
 .lp-header nav a[aria-label] svg { color: #ff4d6d; }
-.lp-download { position: relative; }
+.lp-download { position: relative; z-index: 1; }
 .lp-download summary {
   list-style: none;
   border: 1px solid var(--key);
@@ -56,6 +56,7 @@
   left: 0;
   top: calc(100% + 8px);
   width: max-content;
+  min-width: 100%;
   padding: 6px;
   border: 1px solid var(--line);
   background: var(--paper);
@@ -89,8 +90,21 @@
   color: var(--sub);
   margin-top: 24px;
 }
-.lp-actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 28px; }
 .lp-primary, .lp-secondary { min-height: 48px; padding-inline: 22px; gap: 8px; }
+/* The main button spans the row of secondary ones under it. */
+.lp-actions { display: grid; grid-template-columns: auto auto; gap: 12px; width: fit-content; margin-top: 28px; }
+.lp-actions > :is(:first-child, :nth-child(2):last-child) { grid-column: 1 / -1; }
+.lp-source {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--line);
+  color: var(--sub);
+  font-weight: 500;
+  white-space: nowrap;
+  transition: border-color 150ms, color 150ms;
+}
+.lp-source:hover { border-color: var(--color-faint); color: var(--ink); }
 .lp-hint { display: flex; align-items: center; flex-wrap: wrap; margin-top: 14px; color: var(--sub); gap: 0 20px; }
 .lp-hint button { color: var(--ink); }
 .lp-error { display: flex; align-items: center; gap: 16px; max-width: 32em; margin-top: 12px; padding: 12px 16px; color: #fff; background: #651638; }
@@ -110,7 +124,7 @@
   background-size: 40px 40px, 40px 40px, auto;
 }
 
-.lp-reel .lp-hero { flex-direction: column; justify-content: center; padding: 3vh 0 0; gap: 8vh; }
+.lp-reel .lp-hero { flex-direction: column; justify-content: center; padding: 0; gap: 4.5vh; }
 .lp-reel .lp-copy { text-align: center; padding-inline: 16px; }
 .lp-copy:has(.lp-download[open]) { z-index: 2; }
 /* The starfield flies out from behind the copy, fades out before the edges and passes under the reel. */
@@ -131,7 +145,8 @@
   font-size: round(down, min(8vw, 14vh, 144px), 8px);
 }
 .lp-reel .lp-description { margin-inline: auto; }
-.lp-reel :is(.lp-actions, .lp-hint) { justify-content: center; }
+.lp-reel .lp-actions { margin-inline: auto; }
+.lp-reel .lp-hint { justify-content: center; }
 .lp-reel .lp-hint { color: var(--color-muted); }
 .lp-reel .lp-base { padding-top: max(2.2vw, 20px); }
 
@@ -211,7 +226,7 @@
   .lp-copy { text-align: center; width: 100%; max-width: none; }
   .lp-copy h1 { font-size: min(10vw, 64px); }
   .lp-description { max-width: 27em; margin: 18px auto 0; line-height: 1.5; }
-  .lp-actions { margin-top: 24px; justify-content: center; }
+  .lp-actions { margin: 24px auto 0; }
   .lp-primary, .lp-secondary { min-height: 44px; padding-inline: 14px; }
   .lp-hint { margin: 16px auto 0; justify-content: center; }
   .lp-base { flex-direction: column-reverse; gap: 10px; }
