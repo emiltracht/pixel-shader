@@ -1,5 +1,5 @@
 // Small deterministic helpers shared by the engine.
-import type { PixelImage } from "./types";
+import type { PixelImage, Stamp } from "./types";
 
 export const TAU = Math.PI * 2;
 
@@ -147,6 +147,68 @@ export function hexToPacked(hex: string) {
   if (!m) return pack(255, 255, 255);
   const n = parseInt(m[1], 16);
   return pack((n >> 16) & 0xff, (n >> 8) & 0xff, n & 0xff);
+}
+
+/** The colour picked for one of a zone's extra slots (see Zone.colors), or null when it's left to the mode. */
+export function slotColour(z: { colors?: Record<string, string> }, slot: string): number | null {
+  const hex = z.colors?.[slot];
+  return hex ? hexToPacked(hex) : null;
+}
+
+/** Every name an extra colour goes by. */
+export const COLOUR_SLOTS = ["far", "c2", "c3", "c4", "middle", "edge", "shadow", "outer", "motes", "end"];
+
+/** The colour Shadow tint mixes in until another is picked. */
+export const NIGHT = "#22356e";
+
+/** A shade of a colour someone picked, `k` steps darker, for where the art's own colours would have a next one. */
+export function darkerShade(c: number, k = 1) {
+  const f = Math.pow(0.76, k);
+  return pack(Math.round(R(c) * f), Math.round(G(c) * f), Math.round(B(c) * Math.min(1, f * 1.06)), A(c));
+}
+
+/** The colour `t` of the way from `a` to `b` (opaque). */
+export function mixColour(a: number, b: number, t: number) {
+  return pack(Math.round(R(a) + (R(b) - R(a)) * t), Math.round(G(a) + (G(b) - G(a)) * t), Math.round(B(a) + (B(b) - B(a)) * t));
+}
+
+/** The shapes picked from the art for this zone (whole ones only). */
+export function pickedShapes(z: { stamps?: Stamp[] }): Stamp[] {
+  return (z.stamps ?? []).filter((s) => s && s.w > 0 && s.h > 0 && s.data?.length === s.w * s.h);
+}
+
+/** 4×4 ordered dither thresholds. */
+export const BAYER = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5].map((v) => (v + 0.5) / 16);
+
+const DISCS = new Map<number, [number, number][]>();
+/** The pixels of a dot `d` across, around its middle: a square up to 2, then with its corners off. */
+export function disc(d: number): [number, number][] {
+  let list = DISCS.get(d);
+  if (!list) {
+    list = [];
+    const from = -Math.floor((d - 1) / 2);
+    for (let y = 0; y < d; y++) for (let x = 0; x < d; x++) {
+      if (d > 2 && (x === 0 || x === d - 1) && (y === 0 || y === d - 1)) continue;
+      list.push([from + x, from + y]);
+    }
+    DISCS.set(d, list);
+  }
+  return list;
+}
+
+/** The pixels of a flat or round ring, `rx` and `ry` out from its middle. */
+export function ringPixels(rx: number, ry: number): [number, number][] {
+  const seen = new Set<string>();
+  const list: [number, number][] = [];
+  const steps = Math.max(8, Math.ceil(TAU * Math.max(rx, ry) * 1.5));
+  for (let a = 0; a < steps; a++) {
+    const x = snap(rx * Math.cos((TAU * a) / steps)), y = snap(ry * Math.sin((TAU * a) / steps));
+    const key = `${x},${y}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    list.push([x, y]);
+  }
+  return list;
 }
 
 export function packedToHex(c: number) {

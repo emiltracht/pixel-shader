@@ -12,6 +12,7 @@ import { frameCount, type Ease, type Key, type PixelImage, type Zone } from "../
 import { depthOf, indexLayers, isGroup, isShown, opacityOf, subtree, type LayerInfo } from "../layers";
 import { pixelsToCanvas } from "../io";
 import { usePrefs } from "../shortcuts";
+import { atMost } from "../zoneUI";
 import { hoverZone, isOverlay, playhead, takesZone, unhoverList, stackBlock, useStore, zoneCounts } from "../store";
 import { ModeIcon } from "../ui/ModeIcon";
 import {
@@ -20,6 +21,7 @@ import { Button, IconButton, Popover, Segmented, Slider, Tip, cn, useSize } from
 import { DownloadIcon } from "../ui/icons";
 import { Diamond, KeyButton, NumberField, expandZone, flip, near, useFolds } from "./Keyframes";
 import { LoopTiming, frameLabels } from "./StageChrome";
+import { BlendSelect } from "./LookFields";
 import { LayerMenu, LayerRowMenu, useLayerGrouping } from "./LayersPanel";
 import { BehaviourPicker, focusStage } from "./ZonesPanel";
 
@@ -58,7 +60,7 @@ function thumb(img: PixelImage) {
 /** The settings a zone can key, in the order the inspector shows them. */
 function keyableParams(zone: Zone) {
   const def = getBehaviour(zone.behaviour);
-  return def.params.filter((p) => keyable(p) && paramVisible(p, zone.params, def));
+  return def.params.filter((p) => keyable(p) && paramVisible(p, atMost(zone).params, def));
 }
 
 type ZoneInfo = { zone: Zone; base?: Zone; below?: Zone; indent: number; index: number };
@@ -1015,22 +1017,12 @@ function Props({ what, at, onClose, name, blend, opacity, mixes, set }: {
               <>
                 <label className="flex items-center gap-3 text-mini text-soft">
                   <span className="w-12 shrink-0">Mode</span>
-                  <span className="relative flex min-w-0 flex-1 items-center text-fg">
-                    <select
-                      aria-label={`Blend mode of ${name}`}
-                      value={blend ?? "normal"}
-                      onChange={(e) => set({ blend: e.target.value as BlendMode })}
-                      className="h-7 w-full min-w-0 cursor-pointer appearance-none border border-edge-strong bg-void pr-6 pl-2 text-mini text-inherit outline-none hover:border-faint focus-visible:border-accent/70"
-                    >
-                      {BLEND_MODES.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
-                    </select>
-                    <span aria-hidden className="pointer-events-none absolute right-1.5 flex text-muted"><ChevronIcon /></span>
-                  </span>
+                  <BlendSelect name={name} value={blend} onChange={(b) => set({ blend: b })} />
                 </label>
-                <div>
+                <div className="[--label:56px]">
                   <div>
                     <Slider
-                      inline
+                      small
                       label="Opacity"
                       value={Math.round((opacity / 255) * 100)}
                       min={0}

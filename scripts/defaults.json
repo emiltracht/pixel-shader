@@ -1,5 +1,5 @@
 {
- "rev": 8,
+ "rev": 9,
  "defaults": {
   "leaves": {
    "strength": 1.3,
@@ -26,6 +26,8 @@
   "falling": {
    "source": 0,
    "colours": 0,
+   "shaded": 1,
+   "shape": 0,
    "count": 5,
    "direction": 300,
    "fall": 16,
@@ -42,30 +44,39 @@
    "wave": 0,
    "waveFrom": 0,
    "waveDir": 0,
-   "waveBand": 3
+   "waveBand": 3,
+   "beneath": 1
   },
   "rain": {
    "source": 1,
    "sensitivity": 0.5,
    "maxSize": 16,
    "shape": 0,
+   "length": 6,
+   "thickness": 1,
+   "tail": 1,
    "colours": 0,
+   "shaded": 1,
+   "glare": 0.5,
+   "bright": 0.6,
+   "farOpacity": 1,
    "count": 40,
    "direction": 297,
    "fall": 140,
    "land": 0,
-   "length": 6,
-   "tail": 1,
-   "bright": 0.6,
-   "sheets": 0.35,
    "splashes": 0.5,
+   "splashStyle": 0,
+   "splashSize": 1,
+   "sheets": 0.35,
    "lightning": 0,
    "depth": 0.6,
+   "layers": 3,
    "variation": 0.5,
    "wave": 0,
    "waveFrom": 0,
    "waveDir": 270,
-   "waveBand": 3
+   "waveBand": 3,
+   "beneath": 1
   },
   "snow": {
    "source": 1,
@@ -73,32 +84,42 @@
    "maxSize": 12,
    "shape": 0,
    "flakeSize": 5,
+   "dotSize": 1,
    "colours": 0,
+   "shaded": 1,
    "glare": 0.5,
+   "farOpacity": 1,
    "count": 50,
    "direction": 275,
    "fall": 18,
    "land": 0,
+   "rest": 0,
    "sway": 0,
    "jitter": 0.2,
    "depth": 0.6,
+   "layers": 3,
    "variation": 0.5,
    "wave": 0,
    "waveFrom": 0,
    "waveDir": 270,
-   "waveBand": 3
+   "waveBand": 3,
+   "beneath": 1
   },
   "drip": {
    "source": 0,
    "count": 2,
    "speed": 1,
    "splash": 1,
+   "dropSize": 1,
+   "trail": 0,
    "colours": 0,
+   "shaded": 1,
    "variation": 0.6,
    "wave": 0,
    "waveFrom": 0,
    "waveDir": 0,
-   "waveBand": 3
+   "waveBand": 3,
+   "beneath": 1
   },
   "grass": {
    "strength": 1.6,
@@ -133,6 +154,7 @@
    "spread": 0.4,
    "split": 0,
    "pieceSize": 8,
+   "blades": 0,
    "anchor": 0,
    "stiffness": 1.2,
    "wave": 0,
@@ -143,6 +165,26 @@
    "gap": 0,
    "delay": 0,
    "dwell": 1,
+   "feather": 0,
+   "inbetween": 0
+  },
+  "wind": {
+   "strength": 2,
+   "speed": 1,
+   "direction": 0,
+   "gusts": 0.7,
+   "flutter": 0.5,
+   "follow": 0.45,
+   "variation": 0.6,
+   "roots": 0,
+   "stiffness": 1.2,
+   "wave": 0,
+   "waveFrom": 0,
+   "waveDir": 270,
+   "waveHold": 0,
+   "waveBand": 3,
+   "gap": 0,
+   "delay": 0,
    "feather": 0,
    "inbetween": 0
   },
@@ -190,12 +232,16 @@
    "strength": 1,
    "speed": 2,
    "waveLength": 14,
+   "perspective": 0,
    "band": 1,
    "variation": 0.3,
    "glints": 0.35,
+   "glintColours": 0,
+   "glintSize": 3,
    "glintSpeed": 3,
    "ripples": 0,
    "rippleSize": 6,
+   "ringShape": 0,
    "rippleSpeed": 1,
    "wave": 0,
    "waveBand": 3,
@@ -216,6 +262,7 @@
    "split": 0,
    "pieceSize": 20,
    "reverse": 0,
+   "order": 0,
    "wave": 0,
    "waveFrom": 0,
    "waveDir": 0,
@@ -228,6 +275,7 @@
   },
   "flicker": {
    "intensity": 1,
+   "shift": 0,
    "speed": 12,
    "jitter": 0.6,
    "variation": 0.7,
@@ -249,6 +297,7 @@
    "waveLength": 7,
    "tongue": 2,
    "intensity": 1,
+   "colours": 0,
    "variation": 0.4,
    "gap": 0,
    "feather": 0,
@@ -267,6 +316,7 @@
    "breakup": 0.5,
    "shades": 4,
    "fade": 0.5,
+   "edges": 0,
    "lighting": 0.5,
    "lit": 150,
    "colours": 2,
@@ -277,10 +327,13 @@
    "wave": 0,
    "waveFrom": 0,
    "waveDir": 90,
-   "waveBand": 3
+   "waveBand": 3,
+   "clearSky": 1,
+   "beneath": 1
   },
   "shimmer": {
    "intensity": 1,
+   "shift": 0,
    "speed": 2,
    "direction": 270,
    "waveLength": 10,
@@ -309,11 +362,13 @@
    "wave": 0,
    "waveFrom": 0,
    "waveDir": 0,
-   "waveBand": 3
+   "waveBand": 3,
+   "beneath": 1
   },
   "sparkle": {
    "whole": 0,
    "where": 0,
+   "shape": 0,
    "count": 3,
    "size": 2,
    "speed": 2,
@@ -325,7 +380,8 @@
    "wave": 0,
    "waveFrom": 0,
    "waveDir": 0,
-   "waveBand": 3
+   "waveBand": 3,
+   "beneath": 1
   },
   "glow": {
    "whole": 0,
@@ -342,7 +398,8 @@
    "wave": 0,
    "waveFrom": 1,
    "waveDir": 90,
-   "waveBand": 3
+   "waveBand": 3,
+   "beneath": 1
   },
   "light": {
    "whole": 0,
@@ -353,6 +410,7 @@
    "height": 35,
    "steps": 1,
    "shadows": 1,
+   "shadowTint": 0,
    "speed": 1,
    "roundness": 1,
    "detail": 1,
@@ -363,7 +421,8 @@
    "wave": 0,
    "waveFrom": 0,
    "waveDir": 0,
-   "waveBand": 3
+   "waveBand": 3,
+   "beneath": 1
   },
   "relight": {
    "clip": 0,
@@ -374,6 +433,8 @@
    "reach": 0.6,
    "darkness": 2,
    "brighten": 1,
+   "edge": 0,
+   "shadowTint": 0,
    "motion": 1,
    "drift": 2,
    "flicker": 0.4,
@@ -387,7 +448,9 @@
    "wave": 0,
    "waveFrom": 0,
    "waveDir": 0,
-   "waveBand": 3
+   "waveBand": 3,
+   "tintAlone": 1,
+   "beneath": 1
   },
   "wander": {
    "whole": 1,
@@ -399,6 +462,7 @@
    "height": 16,
    "darkness": 2,
    "brighten": 1,
+   "shadowTint": 0,
    "speed": 1,
    "roundness": 1,
    "detail": 1,
@@ -409,12 +473,15 @@
    "wave": 0,
    "waveFrom": 0,
    "waveDir": 0,
-   "waveBand": 3
+   "waveBand": 3,
+   "tintAlone": 1,
+   "beneath": 1
   },
   "emit": {
    "reach": 18,
    "brighten": 2,
    "darkness": 1,
+   "shadowTint": 0,
    "height": 4,
    "motion": 1,
    "flicker": 0.4,
@@ -429,13 +496,16 @@
    "wave": 0,
    "waveFrom": 0,
    "waveDir": 0,
-   "waveBand": 3
+   "waveBand": 3,
+   "tintAlone": 1,
+   "beneath": 1
   },
   "lightning": {
    "whole": 1,
    "count": 1,
    "speed": 1,
    "double": 1,
+   "flash": 1,
    "direction": 60,
    "steps": 2,
    "darkness": 1,
@@ -448,7 +518,8 @@
    "wave": 0,
    "waveFrom": 0,
    "waveDir": 0,
-   "waveBand": 3
+   "waveBand": 3,
+   "beneath": 1
   },
   "shadows": {
    "motion": 1,
@@ -456,20 +527,25 @@
    "arc": 90,
    "turn": 0,
    "height": 30,
+   "ground": 0.25,
    "fade": 0.4,
    "steps": 1,
    "speed": 1,
-   "blend": 0,
+   "blend": 1,
+   "tint": 0,
+   "opacity": 0.5,
    "delay": 0,
    "wave": 0,
    "waveFrom": 0,
    "waveDir": 0,
-   "waveBand": 3
+   "waveBand": 3,
+   "beneath": 1
   },
   "caustics": {
    "whole": 0,
    "scale": 12,
    "amount": 0.28,
+   "flatten": 0,
    "steps": 1,
    "direction": 0,
    "speed": 1,
@@ -480,7 +556,8 @@
    "wave": 0,
    "waveFrom": 0,
    "waveDir": 0,
-   "waveBand": 3
+   "waveBand": 3,
+   "beneath": 1
   },
   "rays": {
    "whole": 1,
@@ -498,6 +575,7 @@
    "shimmer": 0.6,
    "sway": 1,
    "motes": 0.5,
+   "moteSize": 1,
    "speed": 1,
    "blend": 0,
    "tint": 0,
@@ -508,7 +586,8 @@
    "waveDir": 0,
    "waveBand": 3,
    "feather": 0,
-   "inbetween": 0
+   "inbetween": 0,
+   "beneath": 1
   },
   "letters": {
    "motion": 0,
@@ -528,6 +607,8 @@
   },
   "cycle": {
    "ramp": 1,
+   "pick": 0,
+   "share": 0.5,
    "speed": 2,
    "band": 3,
    "direction": 270,
@@ -554,13 +635,22 @@
    "maxSize": 12,
    "count": 40,
    "shape": 2,
+   "colours": 0,
    "spacing": 3,
    "depth": 0.5,
    "twinkle": 0.7,
    "speed": 2,
    "variation": 0.6,
    "sparkle": 0.2,
-   "shooting": 0
+   "shooting": 0,
+   "meteorTail": 7,
+   "meteorWay": 0,
+   "wave": 0,
+   "waveFrom": 0,
+   "waveDir": 0,
+   "waveBand": 3,
+   "faintTwinkle": 1,
+   "beneath": 1
   },
   "particles": {
    "style": 1,
@@ -583,6 +673,8 @@
    "wobble": 0,
    "bursts": 0,
    "pxSize": 2,
+   "trail": 0,
+   "halo": 0,
    "size": 0,
    "colours": 0,
    "glow": 0.35,
@@ -594,7 +686,8 @@
    "wave": 0,
    "waveFrom": 0,
    "waveDir": 0,
-   "waveBand": 3
+   "waveBand": 3,
+   "beneath": 1
   },
   "wave": {
    "strength": 1,
@@ -637,6 +730,8 @@
    "angle": 6,
    "speed": 1,
    "pivot": 1,
+   "pivotX": 0.5,
+   "pivotY": 0.5,
    "reverse": 0,
    "quality": 1,
    "split": 0,
@@ -657,6 +752,8 @@
    "strength": 1,
    "speed": 1,
    "anchor": 0,
+   "toward": 0,
+   "gusts": 0,
    "stiffness": 1.3,
    "split": 0,
    "variation": 0.5,
@@ -714,6 +811,7 @@
    "strength": 2,
    "speed": 1,
    "squash": 1,
+   "pause": 0,
    "volume": 0.6,
    "split": 0,
    "variation": 0.5,
@@ -734,6 +832,7 @@
    "direction": 0,
    "embers": 0.5,
    "glow": 0,
+   "edge": 1,
    "fade": 0.2,
    "gone": 0.2,
    "split": 0,

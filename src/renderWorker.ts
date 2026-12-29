@@ -14,18 +14,23 @@ import type { BlendMode } from "./engine/blend";
 import type { PixelImage, Zone } from "./engine/types";
 import { drawFrame, type FrameLayer, type FrameScene } from "./composite";
 
-/** A layer's makings, by item number (see FrameLayer). */
-interface LayerDesc {
+/** A picture and what's compiled from it: zone id → compiled zone item. */
+interface CelDesc {
   imageKey: number;
   image: number;
-  zones: number;
-  /** Zone id → compiled zone item. */
   compiled: [number, number][];
+}
+
+/** A layer's makings, by item number (see FrameLayer). */
+interface LayerDesc extends CelDesc {
+  zones: number;
   opacity: number;
   blend: BlendMode;
   snow: boolean;
+  /** An empty layer with effects that work on what's below it. */
+  parts?: (CelDesc & { zones: number; over: boolean; cels?: CelDesc[] })[];
   /** Art animated by hand: each frame's picture and its compiled zones. */
-  cels?: { imageKey: number; image: number; compiled: [number, number][] }[];
+  cels?: CelDesc[];
   /** A group animated as one: its layers. */
   inside?: LayerDesc[];
 }
@@ -53,20 +58,19 @@ function snapshot(id: number) {
   let s = ready.get(id);
   if (s) return s;
   const d = items.get(id) as SnapshotDesc;
+  const cel = (c: CelDesc) => ({
+    imageKey: c.imageKey,
+    image: items.get(c.image) as PixelImage,
+    compiled: new Map(c.compiled.map(([z, k]) => [z, items.get(k) as CompiledZone])),
+  });
   const layer = (l: LayerDesc): FrameLayer => ({
-    imageKey: l.imageKey,
-    image: items.get(l.image) as PixelImage,
+    ...cel(l),
     zones: items.get(l.zones) as Zone[],
-    compiled: new Map(l.compiled.map(([z, c]) => [z, items.get(c) as CompiledZone])),
     opacity: l.opacity,
     blend: l.blend,
     snow: l.snow,
-    ...(l.cels ? {
-      cels: l.cels.map((c) => ({
-        imageKey: c.imageKey, image: items.get(c.image) as PixelImage,
-        compiled: new Map(c.compiled.map(([z, k]) => [z, items.get(k) as CompiledZone])),
-      })),
-    } : {}),
+    ...(l.parts ? { parts: l.parts.map((p) => ({ ...cel(p), zones: items.get(p.zones) as Zone[], over: p.over, ...(p.cels ? { cels: p.cels.map(cel) } : {}) })) } : {}),
+    ...(l.cels ? { cels: l.cels.map(cel) } : {}),
     ...(l.inside ? { inside: l.inside.map(layer) } : {}),
   });
   s = {

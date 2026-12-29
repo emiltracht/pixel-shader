@@ -16,8 +16,8 @@ To see how a mode is wired, grep its id with the quotes: `git grep -n '"drip"'`.
 | App state and saving | `src/store.ts` (document, zones, undo, tabs; `isOverlay`), `src/persist.ts` (loading old files: `DEFAULT_CHANGES`, `ADDED_PARAMS`) |
 | Rendering in the app | `src/runtime.ts`, `composite.ts`, `compileWorker.ts`, `renderWorker.ts` |
 | Files and export | `src/ase.ts`, `aseWrite.ts`, `io.ts`, `exporters.ts` (GIF, sheet, frames), `src/engine/gif.ts`, `src/components/ExportDialog.tsx` |
-| Editor UI | `src/components/`: `Stage.tsx`, `ZonesPanel.tsx` (mode picker), `Inspector.tsx` (zone settings), `TimelinePanel.tsx`, `LayersPanel.tsx`, `Node*.tsx` + `nodesUI.ts` |
-| Shared UI | `src/ui/primitives.tsx` (buttons, sliders, popovers), `icons.tsx` (UI icons), `ModeIcon.tsx` + `src/assets/mode-icons/` (PNG overrides, `templates/sheet.png`); cursors `src/components/PixelCursor.tsx` + `public/cursor/` |
+| Editor UI | `src/components/`: `Stage.tsx`, `ZonesPanel.tsx` (mode picker), `Inspector.tsx` (zone settings; the picture on top is `Picture.tsx` + `src/pictures.ts`), `TimelinePanel.tsx`, `LayersPanel.tsx`, `Node*.tsx` + `nodesUI.ts` |
+| Shared UI | `src/ui/primitives.tsx` (buttons, sliders, popovers), `icons.tsx` (UI icons), `optionIcons.ts` (an icon for each option), `ModeIcon.tsx` + `src/assets/mode-icons/` (PNG overrides, `templates/sheet.png`); cursors `src/components/PixelCursor.tsx` + `public/cursor/` |
 | Presets, demo art | `src/presets.ts`, `src/assets/demo/`, `src/assets/gallery/`, `src/sample.ts` |
 | Landing and guide | `src/components/Welcome.tsx`, `Gallery.tsx`, `Starfield.tsx`, `Guide.tsx`; `src/components/landing.css` |
 | Aseprite link | Extension `aseprite/pixel-shader/` (Lua); app side `src/bridge/` (`wire.ts` crypto, `session.ts`, `convert.ts`, `extension.ts` version check); relay `relay/` (Cloudflare Worker) |
@@ -37,7 +37,9 @@ To see how a mode is wired, grep its id with the quotes: `git grep -n '"drip"'`.
 4. `src/store.ts` `isOverlay` if it draws over the art. If it needs a painted tree, ground or
    ledge (like falling, drip, wind): `compile.ts` and `markedPaint()` in `behaviours.ts`.
 5. UI: the picker tab in `src/components/ZonesPanel.tsx`; custom controls, if any, in
-   `Inspector.tsx` (params show up there on their own).
+   `Inspector.tsx` (params show up there on their own). Each option of a choice needs an icon in
+   `src/ui/optionIcons.ts` (`npm test` checks); when a drawing in `src/pictures.ts` fits the mode's
+   two main settings, add it to `pictureOf`.
 6. Nodes: its family in `src/engine/sockets.ts` and its main sliders in `src/components/nodesUI.ts`.
 7. The icon list in `scripts/mode-icons.mjs` and the table in `src/assets/mode-icons/README.md`.
 8. `MODES` in `stats/src/labels.ts` (the usage stats).

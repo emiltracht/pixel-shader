@@ -1,24 +1,27 @@
 import { fpsText } from "../artFrames";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useMemo, useState, type CSSProperties, type ReactNode } from "react";
 import { kindColor } from "../ui/kind";
 import { KeyButton, useZoneNow } from "./Keyframes";
 import { keyable } from "../engine/keys";
 import { plugged, socketsOf } from "../engine/sockets";
 import { BOX, disconnect, openNodes, plugName } from "./nodesUI";
-import { CARRIERS, CLIP_BASES, canRide, clipBase, getBehaviour, isClipped, isWholeLayer, markedPaint, param, paramVisible, type BehaviourDef, type ParamDef } from "../engine/behaviours";
-import { frameCount, type Stamp, type Zone } from "../engine/types";
+import { CARRIERS, CLIP_BASES, canRide, clipBase, getBehaviour, isClipped, isWholeLayer, markedPaint, param, paramVisible, type ParamDef } from "../engine/behaviours";
+import { frameCount, type BehaviourId, type Zone } from "../engine/types";
 import { stateOf } from "../engine/modes";
-import { pixelsToCanvas } from "../io";
+import { realPace } from "../engine/parallax";
 import { compiledZones, useCompileTick } from "../runtime";
 import { useShallow } from "zustand/react/shallow";
 import { usePrefs } from "../shortcuts";
-import { belowOf, hoverZone, selectedZone, unhoverList, stackBlock, useStore, zoneCounts } from "../store";
-import { useFont } from "../theme";
-import { GROUP_ORDER, formatValue, groupOf, groupTitle, usesColour, type GroupId } from "../zoneUI";
+import { belowOf, hoverZone, isOverlay, selectedZone, unhoverList, stackBlock, useStore, zoneCounts } from "../store";
+import { GROUP_ORDER, atMost, formatValue, groupOf, groupTitle, shapeSetting, wantsShapes, type GroupId } from "../zoneUI";
+import { ColourRows, MixRows, ShapePicker, usePalette } from "./LookFields";
 import {
-  ChevronIcon, CloseIcon, CopyIcon, DiceIcon, DotsIcon, DownIcon, NodesIcon, PickerIcon, ResetIcon, SoloIcon, StackIcon, TrashIcon, UpIcon,
+  ChevronIcon, CloseIcon, CopyIcon, DiceIcon, DotsIcon, DownIcon, EyeIcon, GrowIcon, MotionIcon, NodesIcon, PiecesIcon, ResetIcon, SettingsIcon, ShrinkIcon, SoloIcon, StackIcon, TrashIcon, UpIcon,
 } from "../ui/icons";
-import { AngleDial, Button, HintLabel, IconButton, Popover, Segmented, Slider, Tip, cn } from "../ui/primitives";
+import { arrowIcon, optionIcon } from "../ui/optionIcons";
+import { Button, HintLabel, IconButton, IconChoice, Popover, Slider, Tip, ValueText, cn, useSize } from "../ui/primitives";
+import { pictureOf, snapAngle, wrap } from "../pictures";
+import { ZonePicture } from "./Picture";
 import { Keys } from "../ui/keys";
 import { ModeIcon } from "../ui/ModeIcon";
 import { BehaviourPicker, focusStage } from "./ZonesPanel";
@@ -37,36 +40,15 @@ export function Inspector() {
   );
 }
 
-const ARROWS: [number, string][] = [[0, "→"], [45, "↗"], [90, "↑"], [135, "↖"], [180, "←"], [225, "↙"], [270, "↓"], [315, "↘"]];
 /** "0° →": the angle, and the nearest arrow. */
 function angleText(v: number) {
-  const a = ((Math.round(v) % 360) + 360) % 360;
-  return `${a}° ${ARROWS[Math.round(a / 45) % 8][1]}`;
+  const a = Math.round(wrap(v)) % 360;
+  return `${a}° ${"→↗↑↖←↙↓↘"[Math.round(a / 45) % 8]}`;
 }
 
-/** One line for a folded group: its values, in order. */
-function groupSummary(ps: ParamDef[], zone: Zone, def: BehaviourDef, loopSeconds: number) {
-  // Folded, a group lists only what was changed in it; untouched, its head stays quiet.
-  return ps
-    .filter((p) => param(zone.params, def, p.id) !== p.default)
-    .map((p) => {
-      const v = param(zone.params, def, p.id);
-      if (p.kind === "clip") return undefined;
-      // Wave off says so once, instead of a 0% and its hidden settings.
-      if (p.id === "wave" && v === 0) return "wave off";
-      if (p.kind === "select") return p.options?.find((o) => o.value === v)?.label;
-      if (p.kind === "angle") return p.id === "direction" ? undefined : `${Math.round(v)}°`;
-      // Pixels and times read on their own; a bare percentage needs its name.
-      const text = formatValue(p, v, loopSeconds);
-      return p.format === "px" || p.format === "cycles" ? text : `${p.label.toLowerCase()} ${text}`;
-    })
-    .filter(Boolean)
-    .join(", ");
-}
-
-/** Which groups are folded, remembered across zones and visits. Fine-tune starts folded. */
-const GROUPS_KEY = "pixel-shader:inspector-groups";
-function useOpenGroups() {
+/** Which groups are open, any number of them, remembered across zones and visits. The first two start open. */
+const GROUPS_KEY = "pixel-shader:open-groups";
+function useOpenGroups(shown: GroupId[]) {
   const [open, setOpen] = useState<Partial<Record<GroupId, boolean>>>(() => {
     try {
       return JSON.parse(localStorage.getItem(GROUPS_KEY) || "{}");
@@ -74,8 +56,7 @@ function useOpenGroups() {
       return {};
     }
   });
-  // Folded at first except the main group, so the few sliders that matter most come first.
-  const isOpen = (g: GroupId) => open[g] ?? (g === "main" || g === "direction");
+  const isOpen = (g: GroupId) => open[g] ?? shown.indexOf(g) < 2;
   const toggle = (g: GroupId) => {
     const next = { ...open, [g]: !isOpen(g) };
     setOpen(next);
@@ -86,32 +67,73 @@ function useOpenGroups() {
   return { isOpen, toggle };
 }
 
-/**
- * A group of settings under a tracked-caps head. Folded, the head shows its
- * values; `aside` stays in the head either way (the wind's angle, the split).
- */
-function Group({ title, summary, changed, aside, open, onToggle, children }: { title: string; summary: string; changed?: boolean; aside?: ReactNode; open: boolean; onToggle: () => void; children?: ReactNode }) {
+/** A part of the scene's settings. Folded, its head shows its values. */
+function Group({ title, summary, open, onToggle, children }: { title: string; summary: string; open: boolean; onToggle: () => void; children?: ReactNode }) {
   return (
     <section className="border-t border-edge first:border-t-0">
-      <div className="flex h-11 items-center gap-3 px-5">
-        <button type="button" onClick={onToggle} aria-expanded={open} className="group flex h-full min-w-0 flex-1 items-center gap-3 text-left">
-          <span className="flex shrink-0 items-center gap-2 text-small font-semibold text-fg transition-colors">
-            {title}
-            {/* Something in here was changed from its default. */}
-            {changed && <span aria-label="changed" className="size-1.5 bg-accent" />}
-          </span>
-          <span className="min-w-0 flex-1 truncate text-right text-mini text-muted tabular-nums">{!open && summary}</span>
-          {/* Every head reads the same: name, values, then the chevron last. */}
-          {aside}
-          <span className={cn("inline-flex text-muted transition group-hover:text-fg", !open && "-rotate-90")}>
-            <ChevronIcon size={12} />
-          </span>
-        </button>
-      </div>
-      {open && children && <div className="flex flex-col gap-2 px-5 pb-5">{children}</div>}
+      <button type="button" onClick={onToggle} aria-expanded={open} className="group flex h-11 w-full items-center gap-3 px-5 text-left">
+        <span className="shrink-0 text-small font-semibold text-fg">{title}</span>
+        <span className="min-w-0 flex-1 truncate text-right text-mini text-muted tabular-nums">{!open && summary}</span>
+        <span className={cn("inline-flex text-muted transition group-hover:text-fg", !open && "-rotate-90")}>
+          <ChevronIcon size={12} />
+        </span>
+      </button>
+      {open && <div className="flex flex-col gap-2 px-5 pb-5">{children}</div>}
     </section>
   );
 }
+
+const GROUP_ICONS = { motion: MotionIcon, look: EyeIcon, pieces: PiecesIcon, more: SettingsIcon };
+
+/** A group of a zone's settings: its icon and name, that open and close it. A dot says something in it was changed. */
+function ZoneGroup({ id, mode, title, changed, open, onToggle, children }: { id: GroupId; mode: BehaviourId; title: string; changed: boolean; open: boolean; onToggle: () => void; children: ReactNode }) {
+  const Icon = id === "what" ? null : GROUP_ICONS[id];
+  return (
+    <section className="border-t border-edge first:border-t-0">
+      <button type="button" onClick={onToggle} aria-expanded={open} className={cn("group flex h-[38px] w-full items-center gap-2 pr-(--side) pl-5 text-left text-mini hover:text-fg pointer-coarse:h-11", open ? "text-fg" : "text-muted")}>
+        <span className="flex w-4 shrink-0">{Icon ? <Icon size={12} /> : <ModeIcon key={mode} id={mode} size={14} />}</span>
+        {title}
+        {changed && <span role="img" aria-label="changed" title="Something here was changed" className="size-1 bg-accent" />}
+        <span className={cn("ml-auto inline-flex text-muted opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100", !open && "-rotate-90")}>
+          <ChevronIcon size={12} />
+        </span>
+      </button>
+      {open && <div className="flex flex-col pr-(--side) pb-3 pl-5">{children}</div>}
+    </section>
+  );
+}
+
+/**
+ * A group's settings in the order to list them: the choices, then the
+ * sliders, each followed by the ones that only show because of it. What a
+ * slider brings up comes after all of them, so nothing ever moves under the
+ * pointer that's setting it.
+ */
+function inOrder(ps: ParamDef[]) {
+  const needs = (c: ParamDef["showIf"]): string[] => (c ? [c].flat().flatMap((o) => [o.param, ...needs(o.or)]) : []);
+  const slides = (p: ParamDef) => !p.kind || p.kind === "slider";
+  const known = new Map<ParamDef, { depth: number; late: boolean }>();
+  const at = (p: ParamDef): { depth: number; late: boolean } => {
+    const k = known.get(p);
+    if (k) return k;
+    known.set(p, { depth: 0, late: false });
+    const on = ps.filter((q) => q !== p && needs(p.showIf).includes(q.id));
+    const r = { depth: on.length ? 1 + Math.max(...on.map((q) => at(q).depth)) : 0, late: on.some((q) => slides(q) || at(q).late) };
+    known.set(p, r);
+    return r;
+  };
+  const rank = (p: ParamDef) => [+at(p).late, +slides(p), at(p).depth];
+  return [...ps].sort((a, b) => {
+    const x = rank(a), y = rank(b);
+    return x[0] - y[0] || x[1] - y[1] || x[2] - y[2];
+  });
+}
+
+/** Settings that say where a mode's colours come from. */
+const COLOUR_PARAMS = new Set(["colours", "tint", "glintColours", "light"]);
+
+/** An effect's opacity or blend mode was changed. */
+const mixed = ({ opacity, blend }: Zone) => (opacity ?? 255) < 255 || (blend ?? "normal") !== "normal";
 
 function MenuItem({ children, onClick, disabled, tone, className }: { children: ReactNode; onClick: () => void; disabled?: boolean; tone?: "danger"; className?: string }) {
   return (
@@ -146,22 +168,35 @@ function ZoneInspector({ zone }: { zone: Zone }) {
   const [pickOpen, setPickOpen] = useState(false);
   // The ⋯ menu, and the picker it can switch to.
   const [menu, setMenu] = useState<null | "menu" | "onTop" | "stack">(null);
-  const groups = useOpenGroups();
   const loopSeconds = v.loopSeconds;
   const zoneCount = v.zones.length;
 
   const count = useMemo(() => zoneCounts(useStore.getState())[zone.id], [v.labelsVersion, zone.id]);
 
-  const visible = (p: ParamDef) => paramVisible(p, zone.params, def);
+  const most = atMost(zone);
+  // Keyed, settings show (and set) their value at the playhead.
+  const now = useZoneNow(zone);
+  const [panel, size] = useSize<HTMLDivElement>();
+  const width = size.w || 300;
+  // The scrollbar takes its room from the margin, so nothing reflows when it comes and goes.
+  const bar = size.w ? Math.min(12, panel.current!.offsetWidth - size.w) : 0;
+  const visible = (p: ParamDef) => paramVisible(p, most.params, def);
+  const picture = pictureOf(def, (id) => param(now.params, def, id), (id) => {
+    const p = def.params.find((q) => q.id === id);
+    return !!p && visible(p) && !playedBy(zone, id);
+  }, width);
   const byGroup = new Map<GroupId, ParamDef[]>();
   for (const p of def.params) {
-    if (!visible(p)) continue;
+    if (!visible(p) || picture?.params.includes(p.id)) continue;
     const g = groupOf(p, def);
     // How it's split comes before what the pieces then do.
     const list = byGroup.get(g) ?? [];
     byGroup.set(g, p.id === "split" ? [p, ...list] : [...list, p]);
   }
-  const shown = GROUP_ORDER.filter((g) => byGroup.has(g));
+  // An effect always has a look: how strong it is, and how it mixes.
+  const mixes = isOverlay(zone.behaviour);
+  const shown = GROUP_ORDER.filter((g) => byGroup.has(g) || (g === "look" && mixes));
+  const groups = useOpenGroups(shown);
   const isSolo = s.solo === zone.id;
   const zoneIndex = v.zoneIndex;
   const stackOptions = stackTargets(v.zones, zone);
@@ -170,45 +205,20 @@ function ZoneInspector({ zone }: { zone: Zone }) {
 
   return (
     <>
-      {/* Header: which zone, what it does (its name is the behaviour unless renamed in the Zones list), and its painted area. */}
-      <div className="shrink-0 space-y-3 px-5 pt-3.5 pb-4">
-        <div className="flex h-8 items-center gap-1">
-          {/* Back to the scene's loop, palette and preview. */}
-          <button type="button" onClick={() => s.selectZone(null)} className="-ml-1.5 inline-flex h-8 items-center gap-1 px-1.5 text-mini text-muted hover:text-fg" title="Back to the scene (Esc)">
-            <span className="inline-flex rotate-90"><ChevronIcon size={12} /></span> Scene
-          </button>
-          <span aria-hidden className="text-faint">/</span>
-          <span className="flex-1 truncate pl-1 text-base font-semibold whitespace-nowrap text-fg">
-            Zone <span className="ml-1 font-mono text-mini font-normal text-muted tabular-nums">{zoneCount - zoneIndex} of {zoneCount}</span>
-          </span>
-          {/* Top of the list first, as the count reads; only when there's another zone to go to. */}
-          {zoneCount > 1 && <>
-          <IconButton label="Zone above" side="left" disabled={zoneIndex === zoneCount - 1} onClick={() => s.selectZone(v.zones[zoneIndex + 1].id)} className="text-muted">
+      {/* Which zone, and what to do with it; then its area. */}
+      <div className="shrink-0">
+        <div className="flex h-12 items-center pr-3.5 pl-3">
+          <IconButton label="Back to the scene (Esc)" onClick={() => s.selectZone(null)} className="size-7!">
             <span className="inline-flex rotate-90"><ChevronIcon size={12} /></span>
           </IconButton>
-          <IconButton label="Zone below" side="left" disabled={zoneIndex === 0} onClick={() => s.selectZone(v.zones[zoneIndex - 1].id)} className="text-muted">
-            <span className="inline-flex -rotate-90"><ChevronIcon size={12} /></span>
-          </IconButton>
-          </>}
-        </div>
-        <div className="flex items-center gap-1.5">
           <div className="relative min-w-0 flex-1">
-            <div className="flex w-full">
-              <button type="button" aria-haspopup="dialog" aria-expanded={pickOpen} aria-label={`${zone.name}: change behaviour`} onClick={() => setPickOpen((o) => !o)} className="group flex w-full min-w-0 items-center gap-2.5 text-left">
-                <span
-                  className={cn("flex size-10 shrink-0 items-center justify-center border bg-elevated transition-colors", pickOpen ? "border-faint" : "border-edge-strong group-hover:border-faint")}
-                  style={{ color }}
-                >
-                  <ModeIcon id={def.id} size={20} />
-                </span>
-                <span className="min-w-0 flex-1">
-                  <span className="flex items-center gap-1">
-                    <span className="truncate text-base leading-[22px] font-semibold text-fg">{zone.name}</span>
-                    <span className="shrink-0 text-muted group-hover:text-fg"><ChevronIcon size={12} /></span>
-                  </span>
-                </span>
+            <Tip label={def.blurb} side="bottom" className="flex w-full min-w-0">
+              <button type="button" aria-haspopup="dialog" aria-expanded={pickOpen} aria-label={`${zone.name}: change behaviour`} onClick={() => setPickOpen((o) => !o)} className="group flex h-8 w-full min-w-0 items-center gap-2 pl-1.5 text-left">
+                <span className="flex shrink-0" style={{ color }}><ModeIcon key={def.id} id={def.id} size={14} /></span>
+                <span className="truncate text-base font-semibold text-fg">{zone.name}</span>
+                <span className="shrink-0 text-muted group-hover:text-fg"><ChevronIcon size={12} /></span>
               </button>
-            </div>
+            </Tip>
             <Popover label="Change behaviour" open={pickOpen} onClose={() => setPickOpen(false)} className="top-full mt-1">
               <BehaviourPicker
                 title="Change behaviour"
@@ -220,17 +230,20 @@ function ZoneInspector({ zone }: { zone: Zone }) {
               />
             </Popover>
           </div>
-          <IconButton label={isSolo ? "Stop soloing" : "Solo: preview only this zone"} action="zone.solo" active={isSolo} onClick={() => s.set({ solo: isSolo ? null : zone.id })}>
+          {/* Top of the list first; only when there's another zone to go to. */}
+          {zoneCount > 1 && <>
+            <IconButton label={`Zone above (this is ${zoneCount - zoneIndex} of ${zoneCount})`} disabled={zoneIndex === zoneCount - 1} onClick={() => s.selectZone(v.zones[zoneIndex + 1].id)} className="size-7!">
+              <span className="inline-flex rotate-180"><ChevronIcon size={12} /></span>
+            </IconButton>
+            <IconButton label={`Zone below (this is ${zoneCount - zoneIndex} of ${zoneCount})`} disabled={zoneIndex === 0} onClick={() => s.selectZone(v.zones[zoneIndex - 1].id)} className="size-7!">
+              <ChevronIcon size={12} />
+            </IconButton>
+          </>}
+          <IconButton label={isSolo ? "Stop soloing" : "Solo: preview only this zone"} action="zone.solo" active={isSolo} onClick={() => s.set({ solo: isSolo ? null : zone.id })} className="size-7!">
             <SoloIcon />
           </IconButton>
-          {/* Narrower windows leave the name more room: Reroll moves into More. */}
-          <div className="hidden xl:flex">
-            <IconButton label="Reroll: new random split and timing" onClick={() => s.reroll(zone.id)}>
-              <DiceIcon />
-            </IconButton>
-          </div>
           <div className="relative">
-            <IconButton label="More" active={menu !== null} onClick={() => setMenu((m) => (m ? null : "menu"))}>
+            <IconButton label="More" active={menu !== null} onClick={() => setMenu((m) => (m ? null : "menu"))} className="size-7!">
               <DotsIcon />
             </IconButton>
               <Popover label="Zone menu" open={menu !== null} onClose={closeMenu} align="right" className="top-full mt-1">
@@ -261,9 +274,6 @@ function ZoneInspector({ zone }: { zone: Zone }) {
                   </div>
                 ) : (
                   <div className="w-56 p-1">
-                    <MenuItem className="xl:hidden" onClick={() => (s.reroll(zone.id), closeMenu())}>
-                      <DiceIcon size={14} /> Reroll split and timing
-                    </MenuItem>
                     <MenuItem onClick={() => (s.duplicateZone(zone.id), closeMenu())}>
                       <CopyIcon size={14} /> Duplicate settings
                     </MenuItem>
@@ -296,31 +306,24 @@ function ZoneInspector({ zone }: { zone: Zone }) {
                     </MenuItem>
                   </div>
                 )}
-            </Popover>
+              </Popover>
           </div>
         </div>
-        {/* What it does, on a line of its own so it never gets cut off. */}
-        <p className="text-mini leading-snug text-muted">{def.blurb}</p>
-        {/* Size and area tools once there's an area; before that, the paint card below is the next step. */}
+        {/* Its area's tools once there's an area; before that, the paint card below is the next step. */}
         {(count > 0 || isWholeLayer(zone)) && (
-        <div className="flex items-center gap-1.5">
-          <span className="mr-auto font-mono text-mini whitespace-nowrap text-soft tabular-nums" title="Painted pixels">{count.toLocaleString()} px</span>
-          <Tip label="Grow the area by a pixel">
-            <Button disabled={count === 0} onClick={() => s.growZone(zone.id, 1)} className="h-7 px-2! text-mini">Grow</Button>
-          </Tip>
-          <Tip label="Shrink the area by a pixel">
-            <Button disabled={count === 0} onClick={() => s.growZone(zone.id, -1)} className="h-7 px-2! text-mini">Shrink</Button>
-          </Tip>
-          <Tip label="Clear the painted area">
-            <Button disabled={count === 0} onClick={() => s.clearZone(zone.id)} className="h-7 px-2! text-mini">Clear</Button>
-          </Tip>
-        </div>
+          <div className="flex h-8 items-center border-t border-edge pr-3.5 pl-5">
+            <span className="mr-auto font-mono text-mini whitespace-nowrap text-muted tabular-nums" title="Painted pixels">{count.toLocaleString()} px</span>
+            <IconButton label="Reroll: new random split and timing" onClick={() => s.reroll(zone.id)} className="size-7!"><DiceIcon /></IconButton>
+            <IconButton label="Grow the area by a pixel" disabled={count === 0} onClick={() => s.growZone(zone.id, 1)} className="size-7!"><GrowIcon /></IconButton>
+            <IconButton label="Shrink the area by a pixel" disabled={count === 0} onClick={() => s.growZone(zone.id, -1)} className="size-7!"><ShrinkIcon /></IconButton>
+            <IconButton label="Clear the painted area" disabled={count === 0} onClick={() => s.clearZone(zone.id)} className="size-7!"><CloseIcon /></IconButton>
+          </div>
         )}
         <StackedOn zone={zone} />
         <PluggedMotion zone={zone} />
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto border-t border-edge scrollbar-slim scroll-shade">
+      <div ref={panel} style={{ "--side": `${20 - bar}px` } as CSSProperties} className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto border-t border-edge scrollbar-slim scroll-shade">
         {count === 0 && !isWholeLayer(zone) && (
           <div className="m-5 border p-3" style={{ borderColor: `${color}66`, background: `${color}0d` }}>
             <p className="text-small leading-relaxed text-soft">{def.tip}</p>
@@ -335,60 +338,60 @@ function ZoneInspector({ zone }: { zone: Zone }) {
           </div>
         )}
 
-        {shown.map((g, i) => {
-          const all = byGroup.get(g)!;
-          // The angle sits in the direction's head, so it shows folded too.
-          const dir = g === "direction" ? all.find((p) => p.id === "direction") : undefined;
-          const ps = all.filter((p) => p !== dir);
-          const aside = dir ? <span className="font-mono text-micro text-soft tabular-nums">{angleText(param(zone.params, def, "direction"))}</span> : undefined;
-          const rows = ps.map((p) => (
-            <div key={p.id} className="flex flex-col gap-2">
-              <ParamControl p={p} zone={zone} loopSeconds={loopSeconds} accent="var(--color-accent)" />
-              {p.id === "split" && param(zone.params, def, "split") === 1 && <ManualSplit zone={zone} labelsVersion={v.labelsVersion} />}
-              {p.id === markedPaint(zone.behaviour)?.param && param(zone.params, def, p.id) === markedPaint(zone.behaviour)!.value && <PaintedTree zone={zone} />}
+        {picture && (
+          <div className="border-b border-edge">
+            <ZonePicture zone={zone} now={now} def={def} picture={picture} width={width} />
+            {/* Half each, unless one's name needs more. */}
+            <div className={cn("grid gap-x-5 border-t border-edge pr-(--side) pl-5", picture.params.length > 1 && (picture.params.some((id) => def.params.find((p) => p.id === id)!.label.length > 10) ? "grid-cols-[minmax(0,auto)_minmax(0,auto)]" : "grid-cols-2"))}>
+              {picture.params.map((id) => <PictureValue key={id} p={def.params.find((p) => p.id === id)!} zone={zone} now={now} loopSeconds={loopSeconds} />)}
             </div>
-          ));
+          </div>
+        )}
+
+        {shown.map((g) => {
+          const ps = byGroup.get(g) ?? [];
+          // The colours sit under the setting that says where they come from.
+          const colourAt = g === "look" ? ps.find((p) => COLOUR_PARAMS.has(p.id) || (p.id === "glow" && zone.behaviour === "dissolve")) : undefined;
           return (
-            <Group key={g} title={groupTitle(g, def)} summary={groupSummary(ps, zone, def, loopSeconds)} changed={ps.some((p) => p.kind !== "clip" && param(zone.params, def, p.id) !== p.default)} aside={aside} open={groups.isOpen(g)} onToggle={() => groups.toggle(g)}>
-              {dir ? (
-                // The dial, and the wind's other settings beside it, or else quick directions.
-                <div className="flex items-center gap-3.5">
-                  <ParamControl p={dir} zone={zone} loopSeconds={loopSeconds} accent="var(--color-accent)" bare />
-                  {rows.length > 0 ? (
-                    <div className="flex min-w-0 flex-1 flex-col gap-2 [--label:64px]">{rows}</div>
-                  ) : (
-                    <div className="grid flex-1 grid-cols-4 gap-1">
-                      {([[180, "←"], [90, "↑"], [0, "→"], [270, "↓"]] as const).map(([a, l]) => (
-                        <button
-                          key={a}
-                          type="button"
-                          onClick={() => s.setParam(zone.id, "direction", a)}
-                          className={cn(
-                            "h-7 border text-small transition-colors",
-                            Math.round(param(zone.params, def, "direction")) % 360 === a ? "border-accent/50 bg-accent/8 text-accent" : "border-edge-strong text-muted hover:border-faint hover:text-fg",
-                          )}
-                        >
-                          {l}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              ) : (
-                rows
-              )}
-              {i === 0 && (
-                <>
-                  {usesColour(zone, def) && <ColorRow zone={zone} />}
-                  {zone.behaviour === "stars" && <StarsPanel zone={zone} labelsVersion={v.labelsVersion} />}
-                  {(zone.behaviour === "rain" || zone.behaviour === "snow") && <PrecipPanel zone={zone} labelsVersion={v.labelsVersion} />}
-                </>
-              )}
-            </Group>
+            <ZoneGroup key={g} id={g} mode={def.id} title={groupTitle(g, def)} changed={ps.some((p) => p.kind !== "clip" && param(zone.params, def, p.id) !== p.default) || (g === "look" && mixes && mixed(zone))} open={groups.isOpen(g)} onToggle={() => groups.toggle(g)}>
+              {inOrder(ps).map((p) => (
+                <Fragment key={p.id}>
+                  <ParamControl p={p} zone={zone} now={now} loopSeconds={loopSeconds} />
+                  {p.id === "split" && param(zone.params, def, "split") === 1 && <Extra><ManualSplit zone={zone} labelsVersion={v.labelsVersion} /></Extra>}
+                  {p.id === "source" && zone.behaviour === "stars" && <Extra><StarsPanel zone={zone} labelsVersion={v.labelsVersion} /></Extra>}
+                  {p.id === "source" && (zone.behaviour === "rain" || zone.behaviour === "snow") && <Extra><PrecipPanel zone={zone} labelsVersion={v.labelsVersion} /></Extra>}
+                  {p.id === markedPaint(zone.behaviour)?.param && param(zone.params, def, p.id) === markedPaint(zone.behaviour)!.value && <Extra><PaintedTree zone={zone} /></Extra>}
+                  {p.id === shapeSetting(zone)?.param && wantsShapes(zone) && <Extra><ShapePicker zone={zone} /></Extra>}
+                  {p === colourAt && <ColourRows zone={zone} />}
+                </Fragment>
+              ))}
+              {g === "look" && !colourAt && <ColourRows zone={zone} />}
+              {g === "look" && mixes && <MixRows zone={zone} />}
+            </ZoneGroup>
           );
         })}
       </div>
     </>
+  );
+}
+
+/** What goes with a setting, under it: a note, a tool. */
+function Extra({ children }: { children: ReactNode }) {
+  return <div className="pt-0.5 pb-2 empty:hidden">{children}</div>;
+}
+
+/** One of the picture's settings, under it: its name and value. */
+function PictureValue({ p, zone, now, loopSeconds }: { p: ParamDef; zone: Zone; now: Zone; loopSeconds: number }) {
+  const setParam = useStore((s) => s.setParam);
+  return (
+    <div className="group/slider flex h-8 min-w-0 items-center text-mini">
+      <span className="relative mr-1.5 flex min-w-0 flex-1 items-center">
+        <HintLabel label={p.label} hint={p.hint} oneLine />
+        {keyable(p) && <KeyButton p={p} zone={zone} margin />}
+      </span>
+      <ValueText label={p.label} value={param(now.params, getBehaviour(zone.behaviour), p.id)} min={p.min} max={p.max} step={p.step} defaultValue={p.default} snap={p.kind === "angle" ? snapAngle : undefined}
+        format={(x) => (p.kind === "angle" ? angleText(x) : formatValue(p, x, loopSeconds))} onChange={(x) => setParam(zone.id, p.id, x)} />
+    </div>
   );
 }
 
@@ -460,7 +463,6 @@ function PaintedTree({ zone }: { zone: Zone }) {
   );
 }
 
-/** One setting. `bare` leaves out the label: just the direction dial. */
 /**
  * A setting with a node plugged in (sockets.ts): the node's name instead of
  * the slider. Click it to open it in the nodes panel, ✕ to unplug.
@@ -468,18 +470,18 @@ function PaintedTree({ zone }: { zone: Zone }) {
 function PlugRow({ zone, socket, label }: { zone: Zone; socket: string; label: string }) {
   const name = plugName(zone, socket);
   return (
-    <div className="flex h-7 items-center gap-2 text-small">
-      <span className="w-[var(--label,78px)] shrink-0 truncate text-soft">{label}</span>
+    <div className="grid min-h-8 grid-cols-[7em_minmax(0,1fr)_auto] items-center gap-x-1 text-mini">
+      <span className="truncate text-soft">{label}</span>
       <button
         type="button"
         onClick={() => openNodes(zone.id, socket)}
         title="Played by a node: open it"
-        className="flex h-6 min-w-0 flex-1 items-center gap-1.5 border border-accent/40 bg-accent/8 px-2 text-left text-mini text-accent hover:border-accent/70"
+        className="flex h-6 min-w-0 items-center gap-1.5 bg-accent/10 px-2 text-left text-mini text-accent hover:bg-accent/20"
       >
         <NodesIcon size={11} />
         <span className="truncate">{name}</span>
       </button>
-      <IconButton label={`Unplug ${label}: back to the slider`} onClick={() => disconnect({ kind: "zone", id: zone.id }, BOX, socket)}>
+      <IconButton label={`Unplug ${label}: back to the slider`} onClick={() => disconnect({ kind: "zone", id: zone.id }, BOX, socket)} className="-mr-2 size-7!">
         <CloseIcon size={10} />
       </IconButton>
     </div>
@@ -492,7 +494,7 @@ function PluggedMotion({ zone }: { zone: Zone }) {
   const list = socketsOf(zone.behaviour).filter((sk) => sk.kind !== "setting" && !sk.over && zone.graph?.plugs[sk.id] && plugged(zone, sk.id));
   if (!list.length) return null;
   return (
-    <div className="flex flex-wrap items-center gap-1 text-mini">
+    <div className="flex flex-wrap items-center gap-1 border-t border-edge px-5 py-1.5 text-mini">
       <span className="mr-0.5 text-muted"><NodesIcon size={12} /></span>
       {list.map((sk) => (
         <span key={sk.id} className="flex h-6 items-center border border-accent/40 bg-accent/8 text-accent">
@@ -508,29 +510,43 @@ function PluggedMotion({ zone }: { zone: Zone }) {
   );
 }
 
-function ParamControl({ p, zone, loopSeconds, accent, bare }: { p: ParamDef; zone: Zone; loopSeconds: number; accent: string; bare?: boolean }) {
+/** The node socket that plays a setting instead of its slider, if one does: its own, or one that takes over from it. */
+function playedBy(zone: Zone, id: string) {
+  // Gusts give way to a plugged gust rhythm (or Wind's gust), which plays instead of the setting even when that's wired too.
+  const over = socketsOf(zone.behaviour).find((sk) => sk.over === id && zone.graph?.plugs[sk.id] && plugged(zone, sk.id));
+  return over ? over.id : zone.graph?.plugs[id] && plugged(zone, id) ? id : null;
+}
+
+/** One setting. */
+function ParamControl({ p, zone, now, loopSeconds }: { p: ParamDef; zone: Zone; now: Zone; loopSeconds: number }) {
   const setParam = useStore((s) => s.setParam);
   const def = getBehaviour(zone.behaviour);
-  // Keyed, it shows (and sets) the value at the playhead.
-  const now = useZoneNow(zone);
   const v = param(now.params, def, p.id);
-  // A node plays it: its name instead of the slider. Gusts give way to a plugged gust rhythm (or Wind's gust),
-  // which plays instead of the setting even when that's wired too.
-  const over = socketsOf(zone.behaviour).find((sk) => sk.over === p.id && zone.graph?.plugs[sk.id] && plugged(zone, sk.id));
-  if (over) return <PlugRow zone={zone} socket={over.id} label={p.label} />;
-  if (zone.graph?.plugs[p.id] && plugged(zone, p.id)) return <PlugRow zone={zone} socket={p.id} label={p.label} />;
-  const key = keyable(p) ? <KeyButton p={p} zone={zone} /> : undefined;
+  // A node plays it: its name instead of the slider.
+  const node = playedBy(zone, p.id);
+  if (node) return <PlugRow zone={zone} socket={node} label={p.label} />;
+  const key = keyable(p) ? <KeyButton p={p} zone={zone} margin /> : undefined;
+  const parallax = zone.behaviour === "clouds" && p.id === "pace" ? compiledZones(useStore.getState(), useStore.getState().labelsVersion).get(zone.id)?.parallax : null;
+  const set = (x: number) => setParam(zone.id, p.id, x);
+  // There's room for the time itself.
+  const read = (x: number) => formatValue(p, x, loopSeconds).replace("every ", "");
   if (p.kind === "clip") return <ClipControl p={p} zone={zone} />;
   if (p.kind === "angle") {
-    return <AngleDial label={p.label} value={v} hint={p.hint} defaultValue={p.default} adornment={key} compact={bare} onChange={(x) => setParam(zone.id, p.id, x)} />;
+    return (
+      <IconChoice label={p.label} hint={p.hint} value={Math.round(wrap(v)) % 360} defaultValue={p.default} onChange={set} adornment={key}
+        options={[180, 90, 0, 270].map((a) => ({ value: a, label: angleText(a), icon: arrowIcon(a) }))}
+        readout={<ValueText label={p.label} value={v} min={p.min} max={p.max} step={p.step} defaultValue={p.default} snap={snapAngle} format={angleText} onChange={set} />} />
+    );
   }
   if (p.kind === "select") {
-    const options = p.options!.filter((o) => !o.showIf || paramVisible({ ...p, showIf: o.showIf }, zone.params, def));
-    return <SelectControl p={p} value={v} options={options} onChange={(x) => setParam(zone.id, p.id, x)} />;
+    const options = p.options!.filter((o) => !o.showIf || paramVisible({ ...p, showIf: o.showIf }, atMost(zone).params, def));
+    // (Some names start with the arrow their icon now shows.)
+    return <IconChoice label={p.label} hint={p.hint} value={v} defaultValue={p.default} onChange={set} options={options.map((o) => ({ value: o.value, label: o.label.replace(/^[←→↻↺]\s*/, ""), icon: optionIcon(def.id, p.id, o.value) }))} />;
   }
 
   return (
     <Slider
+      small
       label={p.label}
       value={v}
       min={p.min}
@@ -539,11 +555,10 @@ function ParamControl({ p, zone, loopSeconds, accent, bare }: { p: ParamDef; zon
       mid={p.mid}
       defaultValue={p.default}
       hint={p.hint}
-      accent={accent}
       adornment={key}
-      inline
-      format={(x) => formatValue(p, x, loopSeconds)}
-      onChange={(x) => setParam(zone.id, p.id, x)}
+      // What the front layer really scrolls at: whole tiles a loop.
+      format={(x) => (parallax && x === v ? `${Math.round(realPace(parallax, x, param(now.params, def, "depth"), loopSeconds, param(now.params, def, "order") === 1) * 10) / 10}` : read(x))}
+      onChange={set}
     />
   );
 }
@@ -555,56 +570,6 @@ function stackTargets(zones: Zone[], zone: Zone) {
   return canRide(zone) ? zones.filter((z) => CARRIERS.has(z.behaviour) && !block.has(z.id) && z.id !== below).reverse() : [];
 }
 
-let measure: CanvasRenderingContext2D | null | undefined;
-/** Width of a segmented option's text, as the active (medium) one is drawn. */
-function optionWidth(text: string) {
-  measure ??= document.createElement("canvas").getContext("2d");
-  if (!measure) return text.length * 6.5;
-  // Whichever UI font is chosen in Settings, at the options' size.
-  const cs = getComputedStyle(document.body);
-  measure.font = `${cs.getPropertyValue("--text-mini").trim() || "16px"} ${cs.fontFamily}`;
-  return measure.measureText(text).width;
-}
-
-/**
- * Choices sit beside their label like the sliders when they fit there at the
- * panel's width, and get the row below the label when they don't.
- */
-function SelectControl({ p, value, options, onChange }: { p: ParamDef; value: number; options: { value: number; label: string }[]; onChange: (v: number) => void }) {
-  const ref = useRef<HTMLDivElement>(null);
-  // Text widths change with the font, so measure again when it does.
-  useFont((f) => f.font);
-  const [width, setWidth] = useState(0);
-  useLayoutEffect(() => {
-    const el = ref.current!;
-    const ro = new ResizeObserver(() => setWidth(el.clientWidth));
-    ro.observe(el);
-    setWidth(el.clientWidth);
-    return () => ro.disconnect();
-  }, []);
-  // Each option: its text, 8px padding each side, and a 1px divider; the label column and gap: 86px.
-  const needed = options.reduce((n, o) => n + optionWidth(o.label) + 17, 1);
-  const inline = width > 0 && needed <= width - 86;
-  const control = <Segmented label={p.label} value={value} options={options} onChange={onChange} />;
-  return (
-    <div ref={ref}>
-      {inline ? (
-        <div className="grid min-h-7 grid-cols-[76px_minmax(0,1fr)] items-center gap-x-2.5">
-          <HintLabel label={p.label} hint={p.hint} />
-          {control}
-        </div>
-      ) : (
-        <>
-          <div className="mb-2 flex h-4 items-center">
-            <HintLabel label={p.label} hint={p.hint} />
-          </div>
-          {control}
-        </>
-      )}
-    </div>
-  );
-}
-
 /** Stacked on another zone: which one, and taking it off again. Stacking on one is in the ⋯ menu. */
 function StackedOn({ zone }: { zone: Zone }) {
   const zones = useStore((st) => st.zones);
@@ -612,7 +577,7 @@ function StackedOn({ zone }: { zone: Zone }) {
   const below = zones.find((z) => z.id === belowOf(zones, zone.id));
   if (!below) return null;
   return (
-    <div className="flex items-center gap-2 text-mini">
+    <div className="flex h-10 items-center gap-2 border-t border-edge px-5 text-mini">
       <span className="shrink-0 text-muted"><StackIcon size={13} /></span>
       <span className="min-w-0 flex-1 truncate text-soft" title="Moves along with it">On {below.name}</span>
       <Button onClick={() => stackZone(zone.id, null)} className="h-7 px-2.5 text-mini">Unstack</Button>
@@ -631,41 +596,27 @@ function ClipControl({ p, zone }: { p: ParamDef; zone: Zone }) {
   while (j >= 0 && isClipped(zones[j])) j--;
   const below = j >= 0 && CLIP_BASES.has(zones[j].behaviour) ? zones[j] : undefined;
   const on = !!clipBase(zones, i);
-  return (
-    <div>
-      <div className="mb-2 flex h-4 items-center">
-        <HintLabel label="Clip to" hint={p.hint} />
+  if (!below) {
+    return (
+      <div className="flex min-h-8 items-center justify-between gap-2 text-mini">
+        <HintLabel label="Clip to" hint="Drag this zone onto a Snow, Rain, Falling leaves, Particles or Stars zone in the Zones list to light only what it draws." oneLine />
+        <span className="truncate text-muted">Nothing below</span>
       </div>
-      {below ? (
-        <Segmented label={p.label}
-          value={on ? 1 : 0}
-          options={[{ value: 0, label: "Off" }, { value: 1, label: below.name }]}
-          onChange={(x) => {
-            clipZone(zone.id, x === 1 ? below.id : null);
-            // Clipped, Shine has no outline to run around.
-            if (x === 1 && zone.behaviour === "shine" && param(zone.params, getBehaviour("shine"), "mode") === 1) setParam(zone.id, "mode", 0);
-          }}
-        />
-      ) : (
-        <p className="text-mini leading-relaxed text-muted">
-          Drag this zone onto a Snow, Rain, Falling leaves, Particles or Stars zone in the Zones list to light only what it draws.
-        </p>
-      )}
-    </div>
+    );
+  }
+  return (
+    <IconChoice label="Clip to" hint={p.hint} value={on ? 1 : 0} defaultValue={0}
+      options={[{ value: 0, label: "Off", icon: optionIcon(zone.behaviour, "clip", 0) }, { value: 1, label: below.name, icon: optionIcon(zone.behaviour, "clip", 1) }]}
+      onChange={(x) => {
+        clipZone(zone.id, x === 1 ? below.id : null);
+        // Clipped, Shine has no outline to run around.
+        if (x === 1 && zone.behaviour === "shine" && param(zone.params, getBehaviour("shine"), "mode") === 1) setParam(zone.id, "mode", 0);
+      }}
+    />
   );
 }
 
-const stampUrls = new WeakMap<object, string>();
-function stampUrl(st: Stamp) {
-  let url = stampUrls.get(st);
-  if (!url) {
-    url = pixelsToCanvas(Uint32Array.from(st.data, (x) => x >>> 0), st.w, st.h).toDataURL();
-    stampUrls.set(st, url);
-  }
-  return url;
-}
-
-/** Stars: how many there are, their colour, and shapes picked from the art. */
+/** Stars: how many were found in the art. */
 function StarsPanel({ zone, labelsVersion }: { zone: Zone; labelsVersion: number }) {
   const s = useStore.getState();
   const def = getBehaviour("stars");
@@ -673,8 +624,6 @@ function StarsPanel({ zone, labelsVersion }: { zone: Zone; labelsVersion: number
   const fromArt = source === 0;
   useCompileTick((t) => t.tick);
   const count = stateOf(compiledZones(s, labelsVersion).get(zone.id), "stars")?.count ?? 0;
-  const stamps = zone.stamps ?? [];
-  const picked = param(zone.params, def, "shape") === 3 && stamps.length > 0;
   return (
     <>
       {source === 2 ? (
@@ -689,63 +638,12 @@ function StarsPanel({ zone, labelsVersion }: { zone: Zone; labelsVersion: number
             ? `${count} star${count === 1 ? "" : "s"} found in the painted area.`
             : "No stars found in the painted area yet. Paint over the sky, raise Sensitivity, or switch to Scatter."}
         </p>
-      ) : (
-        <>
-          <StampPicker zone={zone} tip="Click stars (or any small shape) in your art to scatter copies of them, in their own colours." />
-          {!picked && <ColorRow zone={zone} />}
-          <p className="text-mini text-faint">{count} scattered. The dice in the header rerolls where they sit.</p>
-        </>
-      )}
+      ) : null}
     </>
   );
 }
 
-/** Shapes picked from the art (Stars, Rain, Snow): click one in the art to add it. */
-function StampPicker({ zone, tip }: { zone: Zone; tip: string }) {
-  const tool = useStore((st) => st.tool);
-  const pickMode = useStore((st) => st.pickMode);
-  const s = useStore.getState();
-  const stamps = zone.stamps ?? [];
-  const picking = tool === "picker" && pickMode === "stamp";
-  const shapeDefault = getBehaviour(zone.behaviour).params.find((p) => p.id === "shape")?.default ?? 0;
-  return (
-    <div>
-      <div className="mb-2 flex h-4 items-center">
-        <HintLabel label="Shapes from the art" hint={tip} />
-      </div>
-      <div className="flex flex-wrap items-center gap-1.5">
-        {stamps.map((st, i) => (
-          <button
-            key={i}
-            type="button"
-            title="Remove this shape"
-            aria-label="Remove this shape"
-            onClick={() => {
-              const next = stamps.filter((_, k) => k !== i);
-              s.updateZone(zone.id, { stamps: next, params: next.length ? zone.params : { ...zone.params, shape: shapeDefault } });
-            }}
-            className="group relative flex size-8 items-center justify-center border border-edge-strong hover:border-danger"
-          >
-            <img src={stampUrl(st)} alt="" className="pixelated" style={{ width: st.w * Math.max(1, Math.floor(26 / Math.max(st.w, st.h))), height: st.h * Math.max(1, Math.floor(26 / Math.max(st.w, st.h))) }} />
-          </button>
-        ))}
-        <Button
-          variant={picking ? "primary" : undefined}
-          onClick={() => {
-            if (picking) return s.setTool("view");
-            s.setTool("picker");
-            s.set({ pickingFor: zone.id, pickMode: "stamp" });
-          }}
-          className="h-8 px-2.5 text-mini"
-        >
-          <PickerIcon size={13} /> {picking ? "Done" : stamps.length ? "Pick another" : "Pick from art"}
-        </Button>
-      </div>
-    </div>
-  );
-}
-
-/** Rain and snow: how many drawn ones were found, shapes picked from the art, the colour. */
+/** Rain and snow: how many drawn ones were found. */
 function PrecipPanel({ zone, labelsVersion }: { zone: Zone; labelsVersion: number }) {
   const s = useStore.getState();
   const rain = zone.behaviour === "rain";
@@ -753,7 +651,6 @@ function PrecipPanel({ zone, labelsVersion }: { zone: Zone; labelsVersion: numbe
   const source = param(zone.params, def, "source");
   const count = stateOf(compiledZones(s, labelsVersion).get(zone.id), rain ? "rain" : "snow")?.count ?? 0;
   const what = rain ? "drop" : "flake";
-  const picked = param(zone.params, def, "shape") === 3 && (zone.stamps ?? []).length > 0;
   if (source === 2) {
     return (
       <p className={cn("text-mini leading-relaxed", count ? "text-muted" : "text-warn")}>
@@ -772,61 +669,7 @@ function PrecipPanel({ zone, labelsVersion }: { zone: Zone; labelsVersion: numbe
       </p>
     );
   }
-  return (
-    <>
-      <StampPicker zone={zone} tip={`Click ${rain ? "a raindrop" : "a snowflake"} (or any small shape) in your art to let copies of it fall, in their own colours.`} />
-      {!picked && param(zone.params, def, "colours") === 2 && <ColorRow zone={zone} />}
-    </>
-  );
-}
-
-function ColorRow({ zone }: { zone: Zone }) {
-  const tool = useStore((st) => st.tool);
-  const s = useStore.getState();
-  const picking = tool === "picker";
-  const swatches = ["#fff3a8", "#d9ff8c", "#ffffff", "#ffb36b", "#ff7a5c", "#9fe8ff", "#e6b8ff"];
-  return (
-    <div>
-      <div className="mb-2 flex h-4 items-center">
-        <HintLabel label="Colour" />
-      </div>
-      <div className="flex items-center gap-1.5">
-        <label className="relative size-7 shrink-0 overflow-hidden border border-edge-strong" style={{ background: zone.color }}>
-          <input
-            type="color"
-            value={zone.color}
-            onChange={(e) => s.updateZone(zone.id, { color: e.target.value }, `color:${zone.id}`)}
-            className="absolute inset-0 cursor-pointer opacity-0"
-            aria-label="Colour"
-          />
-        </label>
-        <Tip label="Pick from the art" action="tool.picker" side="top">
-          <button
-            type="button"
-            onClick={() => {
-              s.setTool(picking ? "view" : "picker");
-              if (!picking) s.set({ pickingFor: zone.id, pickMode: "colour" });
-            }}
-            className={cn("inline-flex size-7 items-center justify-center border transition-colors", picking ? "border-accent/50 bg-accent/8 text-accent" : "border-edge-strong text-muted hover:border-faint hover:text-fg")}
-            aria-label="Eyedropper"
-          >
-            <PickerIcon size={14} />
-          </button>
-        </Tip>
-        <span className="mx-0.5 h-5 w-px bg-edge" />
-        {swatches.map((c) => (
-          <button
-            key={c}
-            type="button"
-            onClick={() => s.updateZone(zone.id, { color: c })}
-            className={cn("size-5 border", zone.color.toLowerCase() === c ? "border-white" : "border-transparent hover:border-edge-strong")}
-            style={{ background: c }}
-            aria-label={`Use ${c}`}
-          />
-        ))}
-      </div>
-    </div>
-  );
+  return null;
 }
 
 function SceneInspector() {
@@ -894,24 +737,6 @@ function SceneInspector() {
       )}
     </div>
   );
-}
-
-/**
- * The art's own colours, the only ones motion ever uses (particles and light
- * excepted): a strip of swatches, most used first, with the count.
- */
-function usePalette() {
-  const image = useStore((s) => s.image)!;
-  const others = useStore((s) => s.others);
-  return useMemo(() => {
-    // Every layer's colours: the scene's palette, not just the selected layer's.
-    const n = new Map<number, number>();
-    for (const img of [image, ...Object.values(others).map((o) => o.image)]) {
-      const d = img.data;
-      for (let i = 0; i < d.length; i++) if (d[i] >>> 24 > 127) n.set(d[i] | 0xff000000, (n.get(d[i] | 0xff000000) ?? 0) + 1);
-    }
-    return [...n.entries()].sort((a, b) => b[1] - a[1]).map(([c]) => c);
-  }, [image, others]);
 }
 
 /** Loop and Palette under Scene: folded until opened, remembered. */

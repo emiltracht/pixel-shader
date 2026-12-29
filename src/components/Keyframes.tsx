@@ -7,6 +7,7 @@ import { frameCount, type BehaviourId, type Ease, type Key, type Zone } from "..
 import { playhead, useStore } from "../store";
 import { Hint, IconButton, Segmented, Tip, cn, iconUnit } from "../ui/primitives";
 import { ChevronIcon, TrashIcon } from "../ui/icons";
+import { atMost } from "../zoneUI";
 
 /**
  * Keyframes in the UI (the engine side is engine/keys.ts).
@@ -61,9 +62,12 @@ export function useZoneNow(zone: Zone) {
 
 /**
  * The ◆ beside a setting: key it at the playhead, or take the key there
- * away. Keyed, arrows step to the previous and next key.
+ * away. Keyed, arrows step to the previous and next key. `margin`: in the
+ * margin left of the setting's name, so nothing moves aside for it; until
+ * it's keyed it only shows when the setting is pointed at or reached with
+ * the keyboard. (A finger can't point: there it stays.)
  */
-export function KeyButton({ p, zone }: { p: ParamDef; zone: Zone }) {
+export function KeyButton({ p, zone, margin }: { p: ParamDef; zone: Zone; margin?: boolean }) {
   const keys = zoneTracks(zone)[p.id];
   // Only whether there's a key at the playhead: the button doesn't re-render every frame.
   const here = useStore((s) => !!keys?.some((k) => near(k.t, playhead(s))));
@@ -80,32 +84,36 @@ export function KeyButton({ p, zone }: { p: ParamDef; zone: Zone }) {
     s.setFrame(Math.round(next * n));
   };
   const label = !keys ? "Keyframe: animate this setting over the loop" : here ? "Remove the key at this frame" : "Add a key at this frame";
+  const step = (d: 1 | -1) => (
+    <button type="button" aria-label={d < 0 ? "Previous key" : "Next key"} onClick={() => go(d)} className="relative flex h-4 w-3 items-center justify-center text-muted before:absolute before:-inset-x-1.5 before:-inset-y-1 before:content-[''] hover:text-fg">
+      <span className={cn("inline-flex", d < 0 ? "rotate-90" : "-rotate-90")}><ChevronIcon /></span>
+    </button>
+  );
+  const diamond = (
+    <Tip label={label} side="top">
+      <button
+        type="button"
+        aria-label={label}
+        aria-pressed={here}
+        onClick={() => {
+          const first = !Object.keys(zoneTracks(zone)).length;
+          toggleKey(zone.id, p.id);
+          // The zone's track opens in the timeline, showing the new lane.
+          if (first) expandZone(zone.id);
+        }}
+        className="relative flex size-4 items-center justify-center before:absolute before:-inset-1 before:content-[''] hover:brightness-150"
+      >
+        <Diamond filled={here} color={keys ? color : "var(--color-soft)"} />
+      </button>
+    </Tip>
+  );
+  if (!margin) return <span className="flex items-center">{keys && step(-1)}{diamond}{keys && step(1)}</span>;
+  const pointed = "opacity-0 group-focus-within/slider:opacity-100 group-hover/slider:opacity-100 pointer-coarse:opacity-100";
   return (
-    // Always there, faint until hovered, so it's clear any setting can change over the loop.
-    <span className={cn("flex items-center", !keys && "opacity-80 transition-opacity group-hover/slider:opacity-100 focus-within:opacity-100")}>
-      {keys && (
-        <button type="button" aria-label="Previous key" onClick={() => go(-1)} className="flex h-4 w-3 items-center justify-center text-muted hover:text-fg relative before:absolute before:-inset-x-1.5 before:-inset-y-1 before:content-['']"><span className="inline-flex rotate-90"><ChevronIcon /></span></button>
-      )}
-      <Tip label={label} side="top">
-        <button
-          type="button"
-          aria-label={label}
-          aria-pressed={here}
-          onClick={() => {
-            const first = !Object.keys(zoneTracks(zone)).length;
-            toggleKey(zone.id, p.id);
-            // The zone's track opens in the timeline, showing the new lane.
-            if (first) expandZone(zone.id);
-          }}
-          className="flex size-4 items-center justify-center hover:brightness-150 relative before:absolute before:-inset-1 before:content-['']"
-        >
-          <Diamond filled={here} color={keys ? color : "var(--color-soft)"} />
-        </button>
-      </Tip>
-      {keys && (
-        <button type="button" aria-label="Next key" onClick={() => go(1)} className="flex h-4 w-3 items-center justify-center text-muted hover:text-fg relative before:absolute before:-inset-x-1.5 before:-inset-y-1 before:content-['']"><span className="inline-flex -rotate-90"><ChevronIcon /></span></button>
-      )}
-    </span>
+    <>
+      <span className={cn("absolute top-1/2 -left-[18px] flex -translate-y-1/2", !keys && pointed)}>{diamond}</span>
+      {keys && <span className={cn("absolute top-1/2 right-0 flex -translate-y-1/2 bg-void pl-1", pointed)}>{step(-1)}{step(1)}</span>}
+    </>
   );
 }
 
@@ -201,7 +209,7 @@ export function KeyLanes({ left, width }: { left: number; width: number }) {
   const def = getBehaviour(zone.behaviour);
   // Nothing keyed yet: key a setting from here, or with the ◆ beside it in the inspector.
   if (!ids.length) {
-    const can = def.params.filter((p) => keyable(p) && paramVisible(p, zone.params, def));
+    const can = def.params.filter((p) => keyable(p) && paramVisible(p, atMost(zone).params, def));
     return (
       <div className="absolute inset-x-0 bottom-full z-20 flex min-h-11 flex-wrap items-center gap-x-2 gap-y-1.5 border-t border-edge bg-surface/95 py-2 pr-3 backdrop-blur-sm" style={{ paddingLeft: left }}>
         <span className="mr-1 text-small text-soft">Key a setting at frame {frame + 1}:</span>

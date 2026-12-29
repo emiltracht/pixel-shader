@@ -2,7 +2,7 @@ import { getBehaviour, param } from "./behaviours";
 import type { CompiledZone } from "./compile";
 import type { Particles } from "./particles";
 import type { PixelImage, Zone } from "./types";
-import { A, B, G, R, TAU, clamp, colorDist, cycles, hash, hexToPacked, luma, pack } from "./util";
+import { A, B, BAYER, G, R, TAU, blend, clamp, colorDist, cycles, hash, hexToPacked, luma, mixColour, pack, pickedShapes, slotColour } from "./util";
 import { amountGate, builtInFade, plug, type Place } from "./sockets";
 
 /**
@@ -199,12 +199,43 @@ function fadeColour(art: EmitterArt, under: Uint32Array | null, w: number, q: nu
   return best;
 }
 
-/** 4×4 ordered dither thresholds. */
-const BAYER = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5].map((v) => (v + 0.5) / 16);
-
 const PLUS = [[0, 0], [-1, 0], [1, 0], [0, -1], [0, 1]];
 const SQUARE = [[0, 0], [1, 0], [0, 1], [1, 1]];
 const DOT = [[0, 0]];
+
+/** A shape picked from the art: its pixels around its middle, their colours, and the colour nearest its middle. */
+export interface Cutout { cells: number[][]; colours: number[]; core: number }
+
+export function cutouts(z: Zone): Cutout[] {
+  return pickedShapes(z).map((s) => {
+    const cells: number[][] = [], colours: number[] = [];
+    const mx = Math.floor((s.w - 1) / 2), my = Math.floor((s.h - 1) / 2);
+    let core = 0, near = Infinity;
+    for (let i = 0; i < s.data.length; i++) {
+      const col = s.data[i] >>> 0;
+      if (A(col) === 0) continue;
+      const dx = (i % s.w) - mx, dy = Math.floor(i / s.w) - my;
+      const solid = (col | 0xff000000) >>> 0;
+      cells.push([dx, dy]);
+      colours.push(solid);
+      if (dx * dx + dy * dy < near) { near = dx * dx + dy * dy; core = solid; }
+    }
+    return { cells, colours, core };
+  }).filter((s) => s.cells.length > 0);
+}
+
+/** The pixels touching a shape's sides. */
+export function ringAround(cells: number[][]): number[][] {
+  const seen = new Set<string>(cells.map(([x, y]) => `${x},${y}`));
+  const ring: number[][] = [];
+  for (const [x, y] of cells) for (const [dx, dy] of [[-1, 0], [1, 0], [0, -1], [0, 1]]) {
+    const key = `${x + dx},${y + dy}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    ring.push([x + dx, y + dy]);
+  }
+  return ring;
+}
 
 export function renderEmitter(img: PixelImage, z: Zone, c: CompiledZone, pt: Particles, ph: number, out: Uint32Array, lag: Float32Array | null) {
   const { art } = pt;
@@ -228,7 +259,12 @@ export function renderEmitter(img: PixelImage, z: Zone, c: CompiledZone, pt: Par
   const shrink = P("shrink") === 1;
   const look = P("look");
   const free = P("bounds") === 1;
-  const picked = P("colours") === 1 ? hexToPacked(z.color) : 0;
+  const own = size === 4 ? cutouts(z) : [];
+  const picked = P("colours") === 1 && !own.length ? hexToPacked(z.color) : 0;
+  // A picked colour may cool into another on the way: an ember from yellow to red.
+  const end = picked ? slotColour(z, "end") : null;
+  const trail = Math.round(P("trail"));
+  const halo = P("halo");
   // Amount socket: how many come out when (and where); Brightness: one life, drawn by hand.
   const gate = amountGate(z, img, c);
   const bright = plug(z, "@shape", img, c, 1 / cyc);
@@ -286,6 +322,12 @@ export function renderEmitter(img: PixelImage, z: Zone, c: CompiledZone, pt: Par
     const wv = wobble > 0 ? wobble * Math.min(1, u * 4) * Math.sin(TAU * (1.5 * u + L(24))) : 0;
     const X = Math.round(sx + ux * dist * e - uy * wv);
     const Y = Math.round(sy + uy * dist * e + ux * wv + grav * u * u);
+    /** Where it was at `v` of its life. */
+    const was = (v: number) => {
+      const ev = (1 - drag) * v + drag * (1 - (1 - v) * (1 - v));
+      const wvv = wobble > 0 ? wobble * Math.min(1, v * 4) * Math.sin(TAU * (1.5 * v + L(24))) : 0;
+      return [Math.round(sx + ux * dist * ev - uy * wvv), Math.round(sy + uy * dist * ev + ux * wvv + grav * v * v)];
+    };
 
     let f: number;
     if (bright) {
@@ -296,10 +338,13 @@ export function renderEmitter(img: PixelImage, z: Zone, c: CompiledZone, pt: Par
     } else f = builtInFade(u, fade);
     if (f <= 0) continue;
 
-    let shape = size === 3 ? PLUS : size === 1 || (size === 2 && L(25) < 0.5) ? SQUARE : DOT;
-    if (shrink && f < 0.5) shape = DOT;
-    let c0 = picked;
-    if (!picked) {
+    const cut = own.length ? own[Math.floor(L(25) * own.length)] : null;
+    const whole = !(shrink && f < 0.5);
+    let shape = cut ? cut.cells : size === 3 ? PLUS : size === 1 || (size === 2 && L(25) < 0.5) ? SQUARE : DOT;
+    if (!whole) shape = DOT;
+    let c0 = cut ? cut.core : picked;
+    if (end !== null) c0 = mixColour(picked, end, Math.min(3, Math.floor(u * 4)) / 3);
+    if (!picked && !cut) {
       const near = nearColours(art, img, sx, sy);
       if (!near.length) continue;
       c0 = near[Math.min(near.length - 1, Math.floor(L(26) * near.length))];
@@ -308,17 +353,44 @@ export function renderEmitter(img: PixelImage, z: Zone, c: CompiledZone, pt: Par
     // dither takes over). Dither: the pixels drop out, in a pattern that travels
     // with the particle (a single pixel goes out once).
     const into = look === 1 ? 1 - f : Math.min(1, 1.5 * (1 - f));
-    const level = look === 2 ? 0 : Math.min(STEPS, Math.floor(into * (STEPS + 1)));
+    const level = look >= 2 ? 0 : Math.min(STEPS, Math.floor(into * (STEPS + 1)));
     const keep = look === 1 ? 1 : look === 2 ? f : f > 1 / 3 ? 1 : f * 3;
     const ox = Math.floor(L(28) * 4), oy = Math.floor(L(29) * 4);
-    for (const [dx, dy] of shape) {
-      const qx = X + dx, qy = Y + dy;
-      if (qx < 0 || qy < 0 || qx >= w || qy >= h) continue;
+    /** One pixel of it in `col`, faded `lv` steps and `kp` of its pixels kept. */
+    const plot = (qx: number, qy: number, col: number, lv: number, kp: number) => {
+      if (qx < 0 || qy < 0 || qx >= w || qy >= h) return;
       const q = qy * w + qx;
-      if (!free && !c.inZone[q]) continue;
-      if (keep < 1 && keep <= BAYER[((dy + oy) & 3) * 4 + ((dx + ox) & 3)]) continue;
+      if (!free && !c.inZone[q]) return;
+      if (look === 3) { out[q] = blend(out[q], col, kp); return; }
+      if (kp < 1 && kp <= BAYER[((qy - Y + oy) & 3) * 4 + ((qx - X + ox) & 3)]) return;
       const behind = under && A(out[q]) === 0 ? under[q] : out[q];
-      out[q] = level === 0 ? c0 : fadeColour(art, under, w, q, c0, behind, level, !!picked);
+      out[q] = lv === 0 ? col : fadeColour(art, under, w, q, col, behind, lv, !!picked || !!cut);
+    };
+    if (halo > 0) {
+      for (const [dx, dy] of ringAround(shape)) {
+        const qx = X + dx, qy = Y + dy;
+        if (qx < 0 || qy < 0 || qx >= w || qy >= h || (!free && !c.inZone[qy * w + qx])) continue;
+        out[qy * w + qx] = blend(out[qy * w + qx], c0, (halo * Math.ceil(f * 3) * 0.6) / 3);
+      }
+    }
+    if (trail > 0) {
+      // Back along its path, each pixel fainter than the last.
+      const path: number[][] = [];
+      let px = X, py = Y;
+      for (let v = u; v > 0 && path.length < trail; v -= 0.25 / Math.max(1, dist + Math.abs(grav) * 2 + wobble * 10)) {
+        const [tx, ty] = was(v);
+        if (tx === px && ty === py) continue;
+        px = tx;
+        py = ty;
+        path.push([tx, ty]);
+      }
+      for (let k = path.length - 1; k >= 0; k--) {
+        const g = f * (1 - (k + 1) / (trail + 1));
+        plot(path[k][0], path[k][1], c0, look >= 2 ? 0 : Math.min(STEPS, 1 + Math.floor((1 - g) * STEPS)), look === 3 ? Math.ceil(g * 4) / 4 : look === 1 ? 1 : Math.min(1, look === 2 ? g : g * 2));
+      }
+    }
+    for (let j = 0; j < shape.length; j++) {
+      plot(X + shape[j][0], Y + shape[j][1], cut && whole ? cut.colours[j] : c0, level, look === 3 ? Math.ceil(f * 4) / 4 : keep);
     }
   }
 }

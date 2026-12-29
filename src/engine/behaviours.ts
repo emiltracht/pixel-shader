@@ -9,6 +9,14 @@ import type { BehaviourId } from "./types";
  */
 export type ParamFormat = "px" | "cycles" | "pct" | "num" | "steps" | "rows" | "deg";
 
+/**
+ * What a setting is about, for laying out a panel. `what`: what there is and
+ * where (source, count, layers); `motion`: how it moves; `timing`: how often
+ * and when; `look`: shapes, sizes and colours; `pieces`: how the area is cut
+ * up; `smoothing`: Wave and Feather.
+ */
+export type ParamGroup = "what" | "motion" | "timing" | "look" | "pieces" | "smoothing";
+
 export interface ParamDef {
   id: string;
   label: string;
@@ -23,6 +31,10 @@ export interface ParamDef {
   format?: ParamFormat;
   /** Lives under the "More" fold in the inspector. */
   advanced?: boolean;
+  /** Filled in for every setting (see GROUP). */
+  group?: ParamGroup;
+  /** No longer offered: shown only in zones where it isn't at its default (older files). */
+  retired?: boolean;
   /** Changing it requires re-splitting the zone into pieces. */
   structural?: boolean;
   hint?: string;
@@ -235,6 +247,16 @@ const dwell: ParamDef = {
   hint: "Below 1 lingers at the ends of the motion, above 1 lingers at rest.",
 };
 
+/**
+ * For colours you pick: plain, or with darker shades of them where the
+ * built-in colours have some (dim tips, layers further back). Files from
+ * before it had them plain.
+ */
+const shaded = (hint: string, showIf: Condition | Condition[]): ParamDef => ({
+  id: "shaded", label: "Shading", min: 0, max: 1, step: 1, default: 1, kind: "select", showIf,
+  options: [{ value: 1, label: "Shaded" }, { value: 0, label: "Flat" }], hint,
+});
+
 const appliesTo: ParamDef = {
   id: "whole", label: "Applies to", min: 0, max: 1, step: 1, default: 0, kind: "select", structural: true,
   options: [{ value: 0, label: "Painted area" }, { value: 1, label: "Whole layer" }],
@@ -258,25 +280,29 @@ function precipParams(kind: "rain" | "snow"): ParamDef[] {
   const rain = kind === "rain";
   const what = rain ? "drops" : "flakes";
   const scatter: Condition = { param: "source", values: [1] };
+  const builtIn: Condition = { param: "shape", values: [0, 1, 2] };
+  const streaks: Condition = { param: "shape", values: [0] };
+  const layered: Condition = { param: "depth", above: 0 };
+  const lands: Condition[] = [{ param: "source", values: [0, 1] }, { param: "land", values: [1, 2] }];
   return [
     {
       id: "source", label: rain ? "Rain" : "Snow", min: 0, max: 2, step: 1, default: 1, kind: "select", structural: true,
       options: [{ value: 1, label: "Scatter" }, { value: 0, label: "From the art" }, { value: 2, label: "Whole layer" }],
       hint: `Scatter: new ${what} fall through the painted area. From the art: the ${what} you drew in the painted area are found and fall from where they are. Whole layer: for a layer that holds only ${rain ? "rain" : "snow"}; every shape on it falls across the canvas in its own colours.`,
     },
-    { id: "sensitivity", label: "Sensitivity", min: 0, max: 1, step: 0.01, default: 0.5, format: "pct", structural: true,
+    { id: "sensitivity", label: "Sensitivity", min: 0, max: 1, step: 0.01, default: 0.5, format: "pct", structural: true, advanced: true,
       showIf: { param: "source", values: [0] },
       hint: `How much brighter than the sky around it a speck must be to count as one of your ${what}. Raise it to catch faint ones.` },
-    { id: "maxSize", label: "Max size", min: 1, max: 60, step: 1, default: rain ? 16 : 12, format: "px", structural: true,
+    { id: "maxSize", label: "Max size", min: 1, max: 60, step: 1, default: rain ? 16 : 12, format: "px", structural: true, advanced: true,
       showIf: { param: "source", values: [0] },
       hint: "Bright shapes with more pixels than this stay put: the moon, clouds, lit windows." },
     {
       id: "shape", label: "Shapes", min: 0, max: 3, step: 1, default: 0, kind: "select", showIf: scatter,
       options: rain
-        ? [{ value: 0, label: "Streaks" }, { value: 3, label: "Picked" }]
+        ? [{ value: 0, label: "Streaks" }, { value: 1, label: "Drizzle" }, { value: 2, label: "Teardrop" }, { value: 3, label: "Picked" }]
         : [{ value: 0, label: "Dots" }, { value: 1, label: "Flakes" }, { value: 2, label: "Mixed" }, { value: 3, label: "Picked" }],
       hint: rain
-        ? "Streaks: lines along the fall direction. Picked: drops you pick from your art, in their own colours."
+        ? "Streaks: lines along the fall direction. Drizzle: fine specks. Teardrop: a round drop with a thin tail. Picked: drops you pick from your art, in their own colours."
         : "Dots: single pixels. Flakes: crystals of the Flake size in front, smaller ones further back, with softer edges. Mixed: plus-shapes and squares in front, dots behind. Picked: shapes you pick from your art, in their own colours.",
     },
     ...(rain ? [] : [
@@ -284,21 +310,41 @@ function precipParams(kind: "rain" | "snow"): ParamDef[] {
         showIf: [scatter, { param: "shape", values: [1] }],
         hint: "How big the front flakes are: 3 px diamonds and crosses up to a 7 px crystal (6 mixes the 5 and 7 px ones). Each layer further back is a size smaller, down to dim specks." } satisfies ParamDef,
     ]),
+    ...(rain ? [
+      { id: "length", label: "Length", min: 1, max: 24, step: 1, default: 6, format: "px", showIf: [scatter, { param: "shape", values: [0, 2] }],
+        hint: "Length of a front streak. Further back they're shorter." } satisfies ParamDef,
+      { id: "thickness", label: "Thickness", min: 1, max: 3, step: 1, default: 1, format: "px", showIf: [scatter, builtIn],
+        hint: "How thick the front drops are. Further back they're a pixel thinner." } satisfies ParamDef,
+      { id: "tail", label: "Tail", min: 0, max: 2, step: 1, default: 1, kind: "select", showIf: [scatter, streaks],
+        options: [{ value: 1, label: "Fading" }, { value: 2, label: "See-through" }, { value: 0, label: "Even" }],
+        hint: "Fading: the head of each streak is brightest and the back of its tail a shade fainter, so the drops read as falling. See-through: the tail thins out to nothing, showing what's behind it. Even: one colour all the way." } satisfies ParamDef,
+    ] : [
+      { id: "dotSize", label: "Dot size", min: 1, max: 3, step: 1, default: 1, format: "px", showIf: [scatter, streaks],
+        hint: "How big the front dots are. Further back they're a pixel smaller." } satisfies ParamDef,
+    ]),
     {
-      id: "colours", label: "Colour", min: 0, max: 2, step: 1, default: 0, kind: "select",
-      showIf: [scatter, { param: "shape", values: [0, 1, 2] }],
+      id: "colours", label: "Colour", min: 0, max: rain ? 3 : 2, step: 1, default: 0, kind: "select",
+      showIf: [scatter, builtIn],
       options: rain
-        ? [{ value: 0, label: "Lighter sky" }, { value: 1, label: "Lightest" }, { value: 2, label: "Pick" }]
+        ? [{ value: 0, label: "Lighter sky" }, { value: 3, label: "Lit by the scene" }, { value: 1, label: "Lightest" }, { value: 2, label: "Pick" }]
         : [{ value: 0, label: "Lit by the scene" }, { value: 1, label: "Lightest" }, { value: 2, label: "Pick" }],
       hint: rain
-        ? "Lighter sky: each streak is the sky it passes over, one or two shades lighter, like light catching the rain. Lightest: the lightest colour in the painted area (a shade darker further back). Pick: a colour of your choice."
+        ? "Lighter sky: each streak is the sky it passes over, one or two shades lighter, like light catching the rain. Lit by the scene: brighter and in their tint near lamps, faint in the dark. Lightest: the lightest colour in the painted area (a shade darker further back). Pick: a colour of your choice."
         : "Lit by the scene: each flake is the colour behind it, made lighter where the art is bright, so flakes glow and take the tint near lamps and fade away in the dark. Lightest: the lightest colour in the painted area, a shade darker for the flakes furthest back. Pick: a colour of your choice.",
     },
-    ...(rain ? [] : [
-      { id: "glare", label: "Glare", min: 0, max: 1, step: 0.01, default: 0.5, format: "pct",
-        showIf: [scatter, { param: "shape", values: [0, 1, 2] }, { param: "colours", values: [0] }],
-        hint: "How much brighter flakes get where the art is lit. 0: every flake just a little lighter than what's behind it. Higher: flakes near lamps and windows stand out strongly in the lamp's tint, flakes in the dark stay faint." } satisfies ParamDef,
-    ]),
+    shaded(rain
+      ? "Shaded: darker shades of your colour on the tails and further back. Flat: your colour everywhere."
+      : "Shaded: darker shades of your colour inside the flakes and further back. Flat: your colour everywhere.",
+      [scatter, builtIn, { param: "colours", values: [2] }]),
+    { id: "glare", label: "Glare", min: 0, max: 1, step: 0.01, default: 0.5, format: "pct",
+      showIf: [scatter, builtIn, { param: "colours", values: [rain ? 3 : 0] }],
+      hint: `How much brighter ${what} get where the art is lit. 0: each just a little lighter than what's behind it. Higher: near lamps and windows they stand out strongly in the lamp's tint, in the dark they stay faint.` },
+    ...(rain ? [
+      { id: "bright", label: "Contrast", min: 0, max: 1, step: 0.01, default: 0.6, format: "pct", showIf: [scatter, builtIn, { param: "colours", values: [0] }],
+        hint: "How much lighter than what's behind them the streaks are, at least: higher shows them over dark trees and hills too, in the art's own lighter colours. Further back, a little less." } satisfies ParamDef,
+    ] : []),
+    { id: "farOpacity", label: "Far opacity", min: 0.1, max: 1, step: 0.01, default: 1, format: "pct", showIf: [layered, { param: "layers", above: 1 }],
+      hint: `How solid the ${what} furthest back are; the middle ones sit in between. 100%: all of them solid.` },
     { id: "count", label: rain ? "Drops" : "Flakes", min: 1, max: rain ? 400 : 600, step: 1, default: rain ? 40 : 50, format: "num", showIf: scatter,
       hint: `About how many ${what} fall through the painted area at once.` },
     { ...direction("Falls toward", rain ? 297 : 275),
@@ -308,48 +354,50 @@ function precipParams(kind: "rain" | "snow"): ParamDef[] {
     { id: "fall", label: "Speed", min: rain ? 20 : 2, max: rain ? 400 : 80, step: 1, default: rain ? 140 : 18, format: "num",
       hint: `Pixels per second the front ${what} fall. Each must cross the area at least once per loop, so in a short loop slow ones are sped up a little; make the loop longer for slower ${rain ? "rain" : "snow"}.` },
     {
-      id: "land", label: rain ? "Splash" : "Land", min: 0, max: 1, step: 1, default: 0, kind: "select", structural: true,
+      id: "land", label: rain ? "Splash" : "Land", min: 0, max: 2, step: 1, default: 0, kind: "select", structural: true,
       showIf: { param: "source", values: [0, 1] },
-      options: [{ value: 0, label: "Off" }, { value: 1, label: "Painted ground" }],
-      hint: `Off: the ${what} fall through the whole painted area and out of it. Painted ground: paint the ground inside the area with the ground tool (K); ${what} that reach it ${rain ? "land and splash" : "settle"} there.`,
+      options: [{ value: 0, label: "Off" }, { value: 2, label: "Area's bottom" }, { value: 1, label: "Painted ground" }],
+      hint: `Off: the ${what} fall through the whole painted area and out of it. Area's bottom: they ${rain ? "splash" : "settle"} on its lowest pixels. Painted ground: paint the ground inside the area with the ground tool (K); ${what} that reach it ${rain ? "land and splash" : "settle"} there.`,
     },
     ...(rain
       ? [
-          { id: "length", label: "Length", min: 1, max: 24, step: 1, default: 6, format: "px", showIf: [scatter, { param: "shape", values: [0, 1, 2] }],
-            hint: "Length of a front streak. Further back they're shorter." } satisfies ParamDef,
-          { id: "tail", label: "Streaks", min: 0, max: 1, step: 1, default: 1, kind: "select", showIf: [scatter, { param: "shape", values: [0, 1, 2] }],
-            options: [{ value: 1, label: "Fading" }, { value: 0, label: "Even" }],
-            hint: "Fading: the head of each streak is brightest and the back of its tail a shade fainter, so the drops read as falling. Even: one colour all the way." } satisfies ParamDef,
-          { id: "bright", label: "Brightness", min: 0, max: 1, step: 0.01, default: 0.6, format: "pct", showIf: [scatter, { param: "shape", values: [0, 1, 2] }, { param: "colours", values: [0] }],
-            hint: "How much lighter than what's behind them the streaks are, at least: higher shows them over dark trees and hills too, in the art's own lighter colours. Further back, a little less." } satisfies ParamDef,
-          { id: "sheets", label: "Sheets", min: 0, max: 1, step: 0.01, default: 0.35, format: "pct", showIf: scatter,
+          { id: "splashes", label: "Splashes", min: 0, max: 1, step: 0.01, default: 0.5, format: "pct", showIf: lands,
+            hint: "Share of drops that splash; the rest vanish into the ground. On painted ground, drops further back land higher up it, as if further away." } satisfies ParamDef,
+          { id: "splashStyle", label: "Splash shape", min: 0, max: 2, step: 1, default: 0, kind: "select", showIf: [...lands, { param: "splashes", above: 0 }],
+            options: [{ value: 0, label: "Specks" }, { value: 1, label: "Crown" }, { value: 2, label: "Ring" }],
+            hint: "Specks: two drops jump up to the sides. Crown: a little burst of them, the middle one highest. Ring: a flat ring spreads, as on a puddle." } satisfies ParamDef,
+          { id: "splashSize", label: "Splash size", min: 1, max: 4, step: 1, default: 1, format: "num", showIf: [...lands, { param: "splashes", above: 0 }],
+            hint: "How far a splash spreads." } satisfies ParamDef,
+          { id: "sheets", label: "Sheets", min: 0, max: 1, step: 0.01, default: 0.35, format: "pct", showIf: scatter, advanced: true,
             hint: "Rain comes in curtains: heavier and lighter bands drift across with the wind. 0 = even everywhere." } satisfies ParamDef,
-          { id: "splashes", label: "Splashes", min: 0, max: 1, step: 0.01, default: 0.5, format: "pct", showIf: [{ param: "source", values: [0, 1] }, { param: "land", values: [1] }],
-            hint: "Share of drops that splash on the painted ground; the rest vanish into it. Drops further back land higher up it, as if further away." } satisfies ParamDef,
-          { id: "lightning", label: "Lightning", min: 0, max: 3, step: 1, default: 0, format: "num", showIf: { param: "source", values: [0, 1] },
+          { id: "lightning", label: "Lightning", min: 0, max: 3, step: 1, default: 0, format: "num", showIf: { param: "source", values: [0, 1] }, retired: true,
             hint: "How many times every 4 seconds the sky flashes: twice in quick succession, a shade or two lighter in its own colours." } satisfies ParamDef,
         ]
       : [
+          { id: "rest", label: "Lies for", min: 0, max: 1, step: 0.01, default: 0, format: "pct", showIf: lands,
+            hint: "How long a flake lies where it landed before it melts, as part of a 4-second round. 0: it's gone at once." } satisfies ParamDef,
           { id: "sway", label: "Sway", min: 0, max: 8, step: 0.1, default: 0, format: "px",
             hint: "How far flakes swing side to side as they fall. Each has its own rhythm." } satisfies ParamDef,
-          { id: "jitter", label: "Jitter", min: 0, max: 1, step: 0.01, default: 0.2, format: "pct",
+          { id: "jitter", label: "Jitter", min: 0, max: 1, step: 0.01, default: 0.2, format: "pct", advanced: true, showIf: scatter,
             hint: "Now and then a flake steps a pixel to the side as it falls, at random, like snow in still air. 0 = straight lines." } satisfies ParamDef,
         ]),
     { id: "depth", label: "Depth", min: 0, max: 1, step: 0.01, default: 0.6, format: "pct",
       hint: `${rain ? "Drops" : "Flakes"} spread over three layers: in front they're faster${rain ? " and longer" : " and bigger"}, further back slower, and the back-most a shade darker. Drawn ones: the smaller, the further back.` },
-    { ...variation(0.5), hint: `Each of the ${what} gets its own speed${rain ? " and length" : " and sway"}. 0 = all alike.` },
+    { id: "layers", label: "Layers", min: 1, max: 3, step: 1, default: 3, format: "num", showIf: [scatter, layered],
+      hint: "How many of those layers there are. 1: only the front one." },
+    { ...variation(0.5), advanced: rain, hint: `Each of the ${what} gets its own speed${rain ? " and length" : " and sway"}. 0 = all alike.` },
     ...wave(270, { effect: true }),
   ];
 }
 
 /** How Light and Relight read the art's shape and draw the light. */
 const surface: ParamDef[] = [
-  { id: "roundness", label: "Roundness", min: 0, max: 3, step: 0.05, default: 1, format: "num", showIf: unclipped,
+  { id: "roundness", label: "Roundness", min: 0, max: 3, step: 0.05, default: 1, format: "num", advanced: true,
     hint: "How much every shape bulges from its outline, like a pillow. 0 lights it as if flat apart from its shading." },
-  { id: "detail", label: "Detail", min: 0, max: 2, step: 0.05, default: 1, format: "num", showIf: unclipped,
+  { id: "detail", label: "Detail", min: 0, max: 2, step: 0.05, default: 1, format: "num", advanced: true,
     hint: "How much the painted shading reads as relief: light pixels as raised, dark ones as dents." },
   {
-    id: "blend", label: "Steps", min: 0, max: 1, step: 1, default: 0, kind: "select",
+    id: "blend", label: "Shading", min: 0, max: 2, step: 1, default: 0, kind: "select",
     options: [{ value: 0, label: "Bands" }, { value: 1, label: "Dither" }, { value: 2, label: "Smooth" }],
     hint: "Bands: the light falls in clean bands of colour, like hand shading. Dither: a checker pattern blends one step into the next. Smooth: the light shades the art in a smooth gradient instead of stepping along your palette, which adds new colours.",
   },
@@ -358,8 +406,16 @@ const surface: ParamDef[] = [
     options: [{ value: 0, label: "From the art" }, { value: 1, label: "Pick" }],
     hint: "From the art keeps the art's own colours. Pick also tints the lit side, like warm firelight, which adds new colours.",
   },
-  { id: "opacity", label: "Tint", min: 0.1, max: 1, step: 0.01, default: 0.5, format: "pct", showIf: { param: "tint", values: [1] } },
+  { id: "opacity", label: "Tint", min: 0.1, max: 1, step: 0.01, default: 0.5, format: "pct", showIf: { param: "tint", values: [1, 2] },
+    hint: "How much of the light's colour the lit side takes." },
 ];
+/** The dark parts tinted too, for modes that darken. */
+const shadowTint = (showIf: Condition): ParamDef => ({
+  id: "shadowTint", label: "Shadow tint", min: 0, max: 1, step: 0.01, default: 0, format: "pct", showIf,
+  hint: "Mixes a colour of your choice into what the light leaves dark, like blue night shadows. 0 keeps the art's own dark colours.",
+});
+/** For effects that can be clipped to the zone below: what it drew has no relief to read. */
+const reliefUnclipped = (list: ParamDef[]) => list.map((p) => (p.id === "roundness" || p.id === "detail" ? { ...p, showIf: unclipped } : p));
 
 /** Just how the light is drawn, for effects that don't read the art's shape. */
 const look = surface.filter((p) => p.id === "blend" || p.id === "tint" || p.id === "opacity");
@@ -367,7 +423,28 @@ const stepsOnly = surface.find((p) => p.id === "blend")!;
 /** For whole scenes: a picture filling the layer isn't one round shape, so only its shading reads as relief by default. */
 const flatSurface = surface.map((p) => (p.id === "roundness" ? { ...p, default: 0 } : p));
 
-export const BEHAVIOURS: BehaviourDef[] = [
+/** Which way colours step where a wave of light passes (flicker, shimmer). */
+const shift: ParamDef = {
+  id: "shift", label: "Steps", min: 0, max: 2, step: 1, default: 0, kind: "select", showIf: { param: "intensity", above: 0 },
+  options: [{ value: 0, label: "Both ways" }, { value: 1, label: "Brighter" }, { value: 2, label: "Darker" }],
+  hint: "Whether colours step brighter and darker, or only one of the two from how they're painted.",
+};
+/** The Light category: modes that light the art from its shape (normals) and step it along its own palette. */
+export const LIGHT_MODES: BehaviourId[] = ["light", "relight", "wander", "emit", "lightning", "shadows", "caustics", "rays"];
+
+/**
+ * Effects draw over the art or recolour it without moving it (snow, shine,
+ * a palette cycle…); every other zone moves the art's pixels.
+ */
+export const EFFECTS = new Set<BehaviourId>([
+  "particles", "smoke", "falling", "rain", "snow", "drip", "stars", "shine", "sparkle", "glow", "shimmer", "cycle",
+  ...LIGHT_MODES,
+]);
+
+/** Falling leaves drawn by the mode, not picked from the art. */
+const DRAWN_LEAF: Condition = { param: "shape", values: [0, 1, 2] };
+
+const DEFS: BehaviourDef[] = [
   {
     id: "leaves",
     label: "Leaves",
@@ -399,7 +476,7 @@ export const BEHAVIOURS: BehaviourDef[] = [
         hint: "Clumps on the outside and in the light sway fully, deep shadowed ones barely move. Gives the canopy volume.",
       },
       {
-        id: "path", label: "Path", min: 0, max: 2, step: 1, default: 1, kind: "select",
+        id: "path", label: "Path", min: 0, max: 2, step: 1, default: 1, kind: "select", advanced: true,
         options: [
           { value: 0, label: "Sway" },
           { value: 1, label: "Arc" },
@@ -438,7 +515,13 @@ export const BEHAVIOURS: BehaviourDef[] = [
       {
         id: "colours", label: "Colours", min: 0, max: 2, step: 1, default: 0, kind: "select",
         options: [{ value: 0, label: "From the tree" }, { value: 2, label: "Dark" }, { value: 1, label: "Pick" }],
-        hint: "From the tree: each leaf has the colour of the spot it falls from, and the next darker colour of the art as its underside. Dark: the tree's deepest colour, leaves as silhouettes. Pick: one colour of your choice for all of them.",
+        hint: "From the tree: each leaf has the colour of the spot it falls from, and the next darker colour of the art as its underside. Dark: the tree's deepest colour, leaves as silhouettes. Pick: a colour of your choice, or a few.",
+      },
+      shaded("Shaded: each leaf's underside is a darker shade of its colour. Flat: your colour on both sides.", { param: "colours", values: [1] }),
+      {
+        id: "shape", label: "Shape", min: 0, max: 3, step: 1, default: 0, kind: "select",
+        options: [{ value: 0, label: "Leaf" }, { value: 1, label: "Petal" }, { value: 2, label: "Round" }, { value: 3, label: "Picked" }],
+        hint: "Leaf: a pointed blade. Petal: narrow at the stem and round at the end, for blossom. Round: discs. Picked: shapes you pick from your art, in their own colours; they turn in quarter turns.",
       },
       { id: "count", label: "Leaves", min: 1, max: 80, step: 1, default: 5, format: "num",
         hint: "About how many leaves are in sight at once." },
@@ -449,19 +532,19 @@ export const BEHAVIOURS: BehaviourDef[] = [
       { ...gusts(0.6), hint: "Wind swells and calms: in a gust the leaves rush along and are lifted a little, then slow down again." },
       { id: "depth", label: "Depth", min: 0, max: 1, step: 0.01, default: 0.6, format: "pct",
         hint: "Leaves spread over three layers: in front they're bigger and faster, further back smaller, slower and paler. 0 puts them all in one layer, in the art's own colours." },
-      { id: "seeThrough", label: "Fade", min: 0, max: 1, step: 0.01, default: 0, format: "pct", showIf: { param: "depth", above: 0 },
+      { id: "seeThrough", label: "Far fade", min: 0, max: 1, step: 0.01, default: 0, format: "pct", showIf: { param: "depth", above: 0 },
         hint: "How see-through the back leaves are. The front layer always stays solid." },
-      { id: "leafSize", label: "Leaf size", min: 1, max: 24, step: 1, default: 9, format: "px",
+      { id: "leafSize", label: "Leaf size", min: 1, max: 24, step: 1, default: 9, format: "px", showIf: DRAWN_LEAF,
         hint: "Length of a front leaf. With Variation, some are smaller." },
-      { id: "width", label: "Width", min: 0.15, max: 0.7, step: 0.01, default: 0.4, format: "pct",
+      { id: "width", label: "Width", min: 0.15, max: 0.7, step: 0.01, default: 0.4, format: "pct", showIf: { param: "shape", values: [0, 1] },
         hint: "How wide a leaf is for its length: slim blades or round blobs." },
       { id: "flutter", label: "Flutter", min: 0, max: 10, step: 0.1, default: 3, format: "px",
         hint: "How far a leaf swings side to side on its way. It lifts a little at the end of each swing and tips with it, like a real leaf." },
-      { id: "tumble", label: "Tumble", min: 0, max: 1, step: 0.01, default: 0.6, format: "pct",
+      { id: "tumble", label: "Tumble", min: 0, max: 1, step: 0.01, default: 0.6, format: "pct", advanced: true,
         hint: "How fast leaves spin round and flip over (edge-on they turn thin). 0 keeps them flat, turning only with their swing." },
-      { id: "loops", label: "Loops", min: 0, max: 1, step: 0.01, default: 0.25, format: "pct",
+      { id: "loops", label: "Loops", min: 0, max: 1, step: 0.01, default: 0.25, format: "pct", advanced: true,
         hint: "Share of leaves that do a loop on the way down: once round, up and over in the direction they travel." },
-      { id: "loopSize", label: "Loop size", min: 2, max: 16, step: 1, default: 6, format: "px", showIf: { param: "loops", above: 0 },
+      { id: "loopSize", label: "Loop size", min: 2, max: 16, step: 1, default: 6, format: "px", advanced: true, showIf: { param: "loops", above: 0 },
         hint: "Radius of the loop (smaller for leaves further back)." },
       { ...variation(0.5), hint: "Each leaf gets its own speed, size and swing. 0 = all alike." },
       ...wave(0, { effect: true }),
@@ -531,14 +614,19 @@ export const BEHAVIOURS: BehaviourDef[] = [
       { id: "count", label: "Drips", min: 1, max: 12, step: 1, default: 2, format: "num",
         hint: "How many places drip. They spread out over the edge or the painted ledges." },
       speed(1, 6),
-      { id: "splash", label: "Splash", min: 0, max: 1, step: 1, default: 1, kind: "select",
-        options: [{ value: 1, label: "On" }, { value: 0, label: "Off" }],
-        hint: "On: two specks jump up to the sides where a drop lands. Off: it just vanishes there, e.g. into water." },
+      { id: "splash", label: "Splash", min: 0, max: 2, step: 1, default: 1, kind: "select",
+        options: [{ value: 1, label: "Specks" }, { value: 2, label: "Ring" }, { value: 0, label: "Off" }],
+        hint: "Specks: two of them jump up to the sides where a drop lands. Ring: a flat ring spreads there, as on a puddle. Off: the drop just vanishes, e.g. into water." },
+      { id: "dropSize", label: "Drop size", min: 1, max: 3, step: 1, default: 1, format: "px",
+        hint: "How thick a drop is." },
+      { id: "trail", label: "Trail", min: 0, max: 8, step: 1, default: 0, format: "px",
+        hint: "How far a thin trail runs behind a falling drop, for something thick like honey or slime." },
       {
         id: "colours", label: "Colour", min: 0, max: 1, step: 1, default: 0, kind: "select",
         options: [{ value: 0, label: "Lightest" }, { value: 1, label: "Pick" }],
         hint: "Lightest: the lightest colour in the painted area, with its next darker one for the top of a falling drop. Pick: a colour of your choice.",
       },
+      shaded("Shaded: a darker shade of your colour at the top of a falling drop and along its trail. Flat: your colour everywhere.", { param: "colours", values: [1] }),
       { ...variation(0.6), hint: "Each drip forms at its own moment. 0 = evenly one after another." },
       ...wave(0, { effect: true }),
     ],
@@ -572,11 +660,11 @@ export const BEHAVIOURS: BehaviourDef[] = [
       ...blades,
       {
         id: "anchor", label: "Anchor", min: 0, max: 1, step: 1, default: 0, kind: "select", structural: true,
-        options: [{ value: 0, label: "Each tuft" }, { value: 1, label: "Zone bottom" }], showIf: { param: "blades", values: [0, 1] },
+        options: [{ value: 0, label: "Each tuft" }, { value: 1, label: "Zone bottom" }], showIf: { param: "blades", values: [0, 1], or: [{ param: "split", values: [1] }] },
         hint: "Each tuft: every tuft bends from its own base, so big painted fields animate everywhere. Zone bottom: one root line at the bottom of the painted area, for a single strip of tall grass.",
       },
       {
-        id: "stiffness", label: "Stiffness", min: 0.5, max: 3, step: 0.05, default: 1.4, format: "num",
+        id: "stiffness", label: "Stiffness", min: 0.5, max: 3, step: 0.05, default: 1.4, format: "num", advanced: true,
         hint: "Higher keeps the lower part of each blade still and bends only the tips.",
       },
       // Each blade (with Auto split) bends every blade whole: the wave only sets how far the bend rolls up it.
@@ -612,17 +700,24 @@ export const BEHAVIOURS: BehaviourDef[] = [
       gusts(0.3),
       spread(0.4),
       split,
-      pieceSize("Piece size", 8, 2, 24),
+      { ...pieceSize("Piece size", 8, 2, 24), showIf: [{ param: "split", values: [0] }, { param: "blades", values: [0] }] },
       {
-        id: "anchor", label: "Anchor", min: 0, max: 1, step: 1, default: 0, kind: "select", structural: true,
+        id: "blades", label: "Strands", min: 0, max: 2, step: 1, default: 0, kind: "select", structural: true, showIf: { param: "split", values: [0] },
+        options: [{ value: 0, label: "Tufts" }, { value: 2, label: "Each strand" }],
+        hint: "Tufts: the area is cut into tufts that swing together. Each strand: finds every strand in the art, from where it hangs to its end, and bends each as one piece.",
+      },
+      {
+        id: "anchor", label: "Anchor", min: 0, max: 1, step: 1, default: 0, kind: "select", structural: true, showIf: { param: "blades", values: [0], or: [{ param: "split", values: [1] }] },
         options: [{ value: 0, label: "Each tuft" }, { value: 1, label: "Zone top" }],
         hint: "Each tuft: every strand swings from its own top. Zone top: one anchor line at the top of the painted area.",
       },
       {
-        id: "stiffness", label: "Stiffness", min: 0.5, max: 3, step: 0.05, default: 1.2, format: "num",
+        id: "stiffness", label: "Stiffness", min: 0.5, max: 3, step: 0.05, default: 1.2, format: "num", advanced: true,
         hint: "Higher keeps the part near the anchor still.",
       },
-      ...wave(270),
+      // Each strand bends every strand whole: the wave only sets how far the bend rolls down it.
+      ...wave(270).map((p): ParamDef => p.id === "wave" ? p
+        : { ...p, showIf: [...([] as Condition[]).concat(p.showIf ?? []), { param: "blades", values: [0], or: [{ param: "split", values: [1] }] }] }),
       gap, delay, dwell,
       ...feather(0),
     ],
@@ -663,7 +758,7 @@ export const BEHAVIOURS: BehaviourDef[] = [
         hint: "Where each strand is attached. Ends: strings and garlands tied at each end swing in the middle. Painted: paint the roots with the root tool (K).",
       },
       {
-        id: "stiffness", label: "Stiffness", min: 0.5, max: 3, step: 0.05, default: 1.2, format: "num",
+        id: "stiffness", label: "Stiffness", min: 0.5, max: 3, step: 0.05, default: 1.2, format: "num", advanced: true,
         hint: "Higher keeps the part near the roots still and bends only the ends.",
       },
       ...wave(270),
@@ -699,7 +794,7 @@ export const BEHAVIOURS: BehaviourDef[] = [
       { id: "flow", label: "Flow", min: 0, max: 1, step: 0.01, default: 1, format: "pct",
         hint: "The breath reaches the middle of the body first and rolls outward, a column at a time, instead of the whole outline jumping on one frame." },
       ...feather(0.6),
-      { id: "softness", label: "Spread", min: 0, max: 0.6, step: 0.01, default: 0.2, format: "pct",
+      { id: "softness", label: "Spread", min: 0, max: 0.6, step: 0.01, default: 0.2, format: "pct", showIf: { param: "depth", above: 1 },
         hint: "With a Rise of 2 px or more, how far apart the stretch rows sit. Each seam stays on a fixed row." },
       { id: "hold", label: "Pause", min: 0, max: 0.8, step: 0.01, default: 0.15, format: "pct",
         hint: "Rest at the top and bottom of each breath." },
@@ -763,20 +858,30 @@ export const BEHAVIOURS: BehaviourDef[] = [
       "..........",
     ],
     params: [
-      strength("Ripple", 1, 3),
+      { ...strength("Ripple", 1, 3), min: 0 },
       speed(2),
       { id: "waveLength", label: "Length", min: 2, max: 60, step: 1, default: 14, format: "rows",
         hint: "Rows between two crests." },
-      { id: "band", label: "Band", min: 1, max: 8, step: 1, default: 1, format: "rows", structural: true,
+      { id: "perspective", label: "Perspective", min: 0, max: 1, step: 0.01, default: 0, format: "pct",
+        hint: "Water that runs away from you: crests sit closer together and ripple less toward the top of the area, and rings there are smaller. 0: seen flat." },
+      { id: "band", label: "Band", min: 1, max: 8, step: 1, default: 1, format: "rows", structural: true, advanced: true,
         hint: "Rows that move together." },
       variation(0.3),
       { id: "glints", label: "Glints", min: 0, max: 1, step: 0.01, default: 0.35, format: "pct",
         hint: "How many highlight pixels sparkle." },
-      { id: "glintSpeed", label: "Glint speed", min: 1, max: 12, step: 1, default: 3, format: "cycles", advanced: true },
+      { id: "glintColours", label: "Glint colour", min: 0, max: 1, step: 1, default: 0, kind: "select", showIf: { param: "glints", above: 0 },
+        options: [{ value: 0, label: "From the art" }, { value: 1, label: "Pick" }],
+        hint: "From the art: a glint is the next lighter colour of the water. Pick: a colour of your choice, e.g. sunset gold." },
+      { id: "glintSize", label: "Glint length", min: 1, max: 6, step: 1, default: 3, format: "px", showIf: { param: "glints", above: 0 },
+        hint: "How long the longest glints are." },
+      { id: "glintSpeed", label: "Glint speed", min: 1, max: 12, step: 1, default: 3, format: "cycles", advanced: true, showIf: { param: "glints", above: 0 } },
       { id: "ripples", label: "Ripples", min: 0, max: 12, step: 1, default: 0, format: "num",
         hint: "Rings spreading where drops land, like rain on a pond: a step lighter than the water, widening and breaking up as they fade. How many drops land per cycle. 0 = none." },
       { id: "rippleSize", label: "Ring size", min: 2, max: 20, step: 1, default: 6, format: "px", showIf: { param: "ripples", above: 0 },
-        hint: "How wide a ring grows before it's gone. Rings are flattened, as on water seen from the side." },
+        hint: "How wide a ring grows before it's gone." },
+      { id: "ringShape", label: "Ring shape", min: 0, max: 1, step: 1, default: 0, kind: "select", showIf: { param: "ripples", above: 0 },
+        options: [{ value: 0, label: "Flat" }, { value: 1, label: "Round" }],
+        hint: "Flat: as on water seen from the side. Round: seen from above." },
       { id: "rippleSpeed", label: "Ripple rate", min: 1, max: 6, step: 1, default: 1, format: "cycles", advanced: true, showIf: { param: "ripples", above: 0 } },
       ...wave(0, { rows: true }),
       gap, delay,
@@ -822,10 +927,14 @@ export const BEHAVIOURS: BehaviourDef[] = [
       { ...direction("Direction", 0), showIf: { param: "mode", values: [0] } },
       { ...variation(0.5), showIf: { param: "mode", values: [0] } },
       { ...split, showIf: { param: "mode", values: [0] } },
-      { ...pieceSize("Puff size", 20, 6, 80), showIf: { param: "mode", values: [0] } },
+      { ...pieceSize("Puff size", 20, 6, 80), showIf: [{ param: "mode", values: [0] }, { param: "split", values: [0] }] },
       { id: "reverse", label: "Direction", min: 0, max: 1, step: 1, default: 0, kind: "select",
         options: [{ value: 0, label: "→ Right" }, { value: 1, label: "← Left" }],
         showIf: { param: "mode", values: [1] } },
+      { id: "order", label: "Fastest", min: 0, max: 1, step: 1, default: 0, kind: "select",
+        options: [{ value: 0, label: "Bottom" }, { value: 1, label: "Top" }],
+        showIf: [{ param: "mode", values: [1] }, { param: "layers", above: 1 }],
+        hint: "Which layer is in front. Bottom: the ground, as in a side-scroller. Top: clouds that pass overhead." },
       ...wave(0, { also: [{ param: "mode", values: [0] }] }),
       gap, delay,
       ...feather(0.6),
@@ -849,8 +958,9 @@ export const BEHAVIOURS: BehaviourDef[] = [
       ".########.",
     ],
     params: [
-      { id: "intensity", label: "Intensity", min: 1, max: 3, step: 1, default: 1, format: "steps",
-        hint: "How many palette steps colours jump brighter or darker." },
+      { id: "intensity", label: "Intensity", min: 0, max: 3, step: 1, default: 1, format: "steps",
+        hint: "How many palette steps colours jump brighter or darker. 0: only the hop." },
+      shift,
       { id: "speed", label: "Speed", min: 2, max: 32, step: 1, default: 12, format: "cycles" },
       { id: "jitter", label: "Hop", min: 0, max: 2, step: 0.1, default: 0.6, format: "px",
         hint: "Pieces hop upward, like a flame licking." },
@@ -884,13 +994,16 @@ export const BEHAVIOURS: BehaviourDef[] = [
       { id: "lick", label: "Reach", min: 0, max: 4, step: 0.1, default: 1.5, format: "px",
         hint: "How far tongues of flame stretch up from the tips." },
       speed(4, 16),
-      { id: "waveLength", label: "Length", min: 2, max: 30, step: 1, default: 7, format: "px",
+      { id: "waveLength", label: "Sway length", min: 2, max: 30, step: 1, default: 7, format: "px",
         hint: "Rows between two sway crests travelling up the flame." },
-      { id: "tongue", label: "Width", min: 1, max: 8, step: 1, default: 2, format: "px",
+      { id: "tongue", label: "Tongue width", min: 1, max: 8, step: 1, default: 2, format: "px", showIf: { param: "lick", above: 0 },
         hint: "Columns that stretch up together as one tongue." },
       { id: "intensity", label: "Heat", min: 0, max: 2, step: 1, default: 1, format: "steps",
         hint: "Hot spots stepping brighter and darker along the flame's own colours." },
-      variation(0.4),
+      { id: "colours", label: "Colour", min: 0, max: 1, step: 1, default: 0, kind: "select",
+        options: [{ value: 0, label: "From the art" }, { value: 1, label: "Pick" }],
+        hint: "Pick: recolours the flame, its brightest colours to your core colour, its darkest to your edge colour, e.g. for a blue or green fire." },
+      { ...variation(0.4), showIf: { param: "intensity", above: 0 }, hint: "How unevenly the hot spots are spread. 0: they rise in even bands." },
       gap,
       ...feather(0),
     ],
@@ -935,10 +1048,13 @@ export const BEHAVIOURS: BehaviourDef[] = [
         hint: "Each puff sits a little to the other side of the one before, so the plume twists like a rope, with lumpy edges. 0 = a smooth, straight column; past 100% it coils hard." },
       { id: "breakup", label: "Break-up", min: 0, max: 1, step: 0.01, default: 0.5, format: "pct",
         hint: "How much the puffs wear holes as they rise, so the top of the plume tears into loose wisps. 0 = it just thins away." },
-      { id: "shades", label: "Shades", min: 1, max: 5, step: 1, default: 4, format: "num", advanced: true,
+      { id: "shades", label: "Shades", min: 1, max: 5, step: 1, default: 4, format: "num",
         hint: "How many colours the smoke uses, from the faint rim to the light core at the mouth." },
       { id: "fade", label: "Fade", min: 0, max: 1, step: 0.01, default: 0.5, format: "pct",
         hint: "How much the sky shows through the faint outer shades and the smoke higher up, so it melts into the sky as it fades. 0 = solid colours." },
+      { id: "edges", label: "Edges", min: 0, max: 1, step: 1, default: 0, kind: "select", showIf: { param: "fade", above: 0 },
+        options: [{ value: 0, label: "Soft" }, { value: 1, label: "Dither" }],
+        hint: "Soft: it fades through in-between colours. Dither: every pixel is solid smoke or none, fewer of them the fainter it gets." },
       { id: "lighting", label: "Lighting", min: 0, max: 1, step: 0.01, default: 0.5, format: "pct", advanced: true,
         hint: "How much each puff is lit from one side, so the plume looks round. 0 = shaded evenly from the middle out." },
       { ...direction("Lit from", 150), id: "lit", advanced: true, showIf: { param: "lighting", above: 0 },
@@ -977,7 +1093,9 @@ export const BEHAVIOURS: BehaviourDef[] = [
       "..........",
     ],
     params: [
-      { id: "intensity", label: "Intensity", min: 1, max: 3, step: 1, default: 1, format: "steps" },
+      { id: "intensity", label: "Intensity", min: 1, max: 3, step: 1, default: 1, format: "steps",
+        hint: "How many palette steps the wave shifts a colour." },
+      shift,
       speed(2),
       direction("Flow", 270),
       { id: "waveLength", label: "Length", min: 2, max: 60, step: 1, default: 10, format: "px" },
@@ -1015,15 +1133,15 @@ export const BEHAVIOURS: BehaviourDef[] = [
         options: [{ value: 0, label: "Solid" }, { value: 1, label: "Brighten" }, { value: 2, label: "Overlay" }],
         hint: "Solid: the shine colour on top, the classic flat glint. Brighten: steps up your art's own palette, so no new colours appear (the brightest colours stay as they are). Overlay: the shine colour mixed in like Aseprite's Overlay blend, softer on dark colours.",
       },
-      { id: "opacity", label: "Opacity", min: 0.1, max: 1, step: 0.01, default: 1, format: "pct",
-        showIf: { param: "light", values: [0, 2] } },
+      { id: "opacity", label: "Strength", min: 0.1, max: 1, step: 0.01, default: 1, format: "pct", advanced: true,
+        showIf: { param: "light", values: [0, 2] }, hint: "How strongly the light covers the art." },
       { id: "steps", label: "Brighten", min: 1, max: 3, step: 1, default: 2, format: "steps",
         showIf: { param: "light", values: [1] }, hint: "How many palette steps brighter the light makes a colour." },
       speed(1, 8, "Shines"),
       { id: "pause", label: "Pause", min: 0, max: 0.9, step: 0.01, default: 0.5, format: "pct",
         hint: "Rest between shines, as part of each cycle. A glint that comes now and then reads better than one that never stops." },
       { ...direction("Sweeps toward", 0), showIf: { param: "mode", values: [0] } },
-      { id: "slant", label: "Slant", min: -60, max: 60, step: 1, default: 45, format: "deg", showIf: { param: "mode", values: [0] },
+      { id: "slant", label: "Slant", min: -60, max: 60, step: 1, default: 45, format: "deg", advanced: true, showIf: { param: "mode", values: [0] },
         hint: "Leans the band. 0 is straight across the sweep; 45° makes a clean one-pixel staircase." },
       { id: "width", label: "Width", min: 1, max: 16, step: 1, default: 3, format: "px", showIf: { param: "mode", values: [0] } },
       {
@@ -1077,6 +1195,11 @@ export const BEHAVIOURS: BehaviourDef[] = [
         options: [{ value: 0, label: "Bright spots" }, { value: 1, label: "Anywhere" }, { value: 2, label: "Edges" }],
         hint: "Bright spots: the lit facets and highlights, where a real glint would be. Edges: along the outline, for a sparkle that reaches past the item.",
       },
+      {
+        id: "shape", label: "Shape", min: 0, max: 3, step: 1, default: 0, kind: "select",
+        options: [{ value: 0, label: "Star" }, { value: 1, label: "Diamond" }, { value: 2, label: "X" }, { value: 3, label: "Dot" }],
+        hint: "Star: four arms. Diamond: a filled one. X: diagonal arms. Dot: a round speck.",
+      },
       { id: "count", label: "Sparkles", min: 1, max: 20, step: 1, default: 3, format: "num",
         hint: "How many sparkles take turns. Each appears once per cycle, at its own moment." },
       { id: "size", label: "Size", min: 1, max: 5, step: 1, default: 2, format: "px", hint: "Arm length at the brightest moment." },
@@ -1084,18 +1207,19 @@ export const BEHAVIOURS: BehaviourDef[] = [
       { id: "life", label: "Lasts", min: 0.1, max: 1, step: 0.01, default: 0.4, format: "pct",
         hint: "How much of each cycle a sparkle is visible. Short reads as a quick glint." },
       {
-        id: "rays", label: "Rays", min: 0, max: 1, step: 1, default: 1, kind: "select",
+        id: "rays", label: "Rays", min: 0, max: 1, step: 1, default: 1, kind: "select", showIf: [{ param: "shape", values: [0] }, { param: "size", above: 1 }],
         options: [{ value: 0, label: "Off" }, { value: 1, label: "On" }],
-        hint: "At its brightest a sparkle also flashes short diagonal rays (from size 2).",
+        hint: "At its brightest a sparkle also flashes short diagonal rays.",
       },
       {
         id: "light", label: "Colour", min: 0, max: 1, step: 1, default: 0, kind: "select",
         options: [{ value: 0, label: "Pick" }, { value: 1, label: "From the art" }],
         hint: "From the art draws sparkles in the item's own brightest colours, so nothing new is added.",
       },
-      { id: "opacity", label: "Opacity", min: 0.1, max: 1, step: 0.01, default: 1, format: "pct", showIf: { param: "light", values: [0] } },
+      { id: "opacity", label: "Strength", min: 0.1, max: 1, step: 0.01, default: 1, format: "pct", advanced: true, showIf: { param: "light", values: [0] },
+        hint: "How strongly the sparkles cover the art." },
       {
-        id: "edges", label: "Tips", min: 0, max: 1, step: 1, default: 0, kind: "select",
+        id: "edges", label: "Tips", min: 0, max: 1, step: 1, default: 0, kind: "select", showIf: { param: "size", above: 1 },
         options: [{ value: 0, label: "Crisp" }, { value: 1, label: "Soft" }],
         hint: "Soft draws the tips of the arms and the rays at half strength.",
       },
@@ -1122,9 +1246,9 @@ export const BEHAVIOURS: BehaviourDef[] = [
     params: [
       appliesTo,
       {
-        id: "mode", label: "Glow", min: 0, max: 1, step: 1, default: 0, kind: "select",
-        options: [{ value: 0, label: "Ripple" }, { value: 1, label: "Breathe" }],
-        hint: "Ripple: thin rings travel outward and fade, a \"tap here\" highlight. Breathe: a halo grows out and shrinks back.",
+        id: "mode", label: "Glow", min: 0, max: 2, step: 1, default: 0, kind: "select",
+        options: [{ value: 0, label: "Ripple" }, { value: 1, label: "Breathe" }, { value: 2, label: "Steady" }],
+        hint: "Ripple: thin rings travel outward and fade, a \"tap here\" highlight. Breathe: a halo grows out and shrinks back. Steady: the halo stays where it is and swells a little brighter and dimmer.",
       },
       { id: "reach", label: "Reach", min: 1, max: 16, step: 1, default: 4, format: "px", hint: "How far from the outline the glow gets." },
       { id: "rings", label: "Rings", min: 1, max: 3, step: 1, default: 1, format: "num", showIf: { param: "mode", values: [0] } },
@@ -1135,11 +1259,12 @@ export const BEHAVIOURS: BehaviourDef[] = [
         hint: "Round follows the outline with rounded corners; Square keeps them sharp, good for boxy UI.",
       },
       {
-        id: "fade", label: "Fade", min: 0, max: 1, step: 1, default: 1, kind: "select",
-        options: [{ value: 0, label: "Off" }, { value: 1, label: "In steps" }],
-        hint: "In steps: the glow dims in three crisp steps as it spreads.",
+        id: "fade", label: "Fade", min: 0, max: 2, step: 1, default: 1, kind: "select",
+        options: [{ value: 0, label: "Off" }, { value: 1, label: "In steps" }, { value: 2, label: "Dither" }],
+        hint: "In steps: the glow dims in three crisp steps as it spreads. Dither: it stays solid and thins out in a pattern instead, so there are no see-through pixels.",
       },
-      { id: "opacity", label: "Opacity", min: 0.1, max: 1, step: 0.01, default: 0.85, format: "pct" },
+      { id: "opacity", label: "Strength", min: 0.1, max: 1, step: 0.01, default: 0.85, format: "pct", advanced: true,
+        hint: "How strong the glow is right at the outline." },
       speed(1, 8, "Pulses"),
       { id: "pause", label: "Pause", min: 0, max: 0.9, step: 0.01, default: 0.4, format: "pct", hint: "Rest between pulses, as part of each cycle." },
       delay,
@@ -1186,9 +1311,10 @@ export const BEHAVIOURS: BehaviourDef[] = [
         options: [{ value: 0, label: "Unchanged" }, { value: 1, label: "Darker" }],
         hint: "Darker: the side turned away from the light steps down the palette too.",
       },
-      speed(1),
+      shadowTint({ param: "shadows", values: [1] }),
+      { ...speed(1), showIf: { param: "motion", values: [0, 1] } },
       ...surface,
-      delay,
+      { ...delay, showIf: { param: "motion", values: [0, 1] } },
       ...wave(0, { effect: true, also: [{ param: "motion", values: [0, 1] }] }),
     ],
   },
@@ -1212,11 +1338,11 @@ export const BEHAVIOURS: BehaviourDef[] = [
     params: [
       clip,
       { ...appliesTo, default: 1, showIf: unclipped },
-      { id: "lightX", label: "Lamp X", min: 0, max: 1, step: 0.01, default: 0.5, format: "pct",
+      { id: "lightX", label: "Lamp X", min: 0, max: 1, step: 0.01, default: 0.5, format: "pct", advanced: true,
         hint: "Where the lamp is, from the left edge. You can also drag its marker on the canvas." },
-      { id: "lightY", label: "Lamp Y", min: 0, max: 1, step: 0.01, default: 0.4, format: "pct",
+      { id: "lightY", label: "Lamp Y", min: 0, max: 1, step: 0.01, default: 0.4, format: "pct", advanced: true,
         hint: "Where the lamp is, from the top edge." },
-      { id: "height", label: "Lamp Z", min: 1, max: 64, step: 1, default: 8, format: "px",
+      { id: "height", label: "Lamp Z", min: 1, max: 64, step: 1, default: 8, format: "px", advanced: true,
         hint: "How far the lamp floats in front of the art. Close, it lights a small pool and rakes across bumps; far, it lights everything evenly." },
       { id: "reach", label: "Reach", min: 0.1, max: 1.5, step: 0.01, default: 0.6, format: "pct",
         hint: "How far the light carries, as part of the picture's size." },
@@ -1224,6 +1350,10 @@ export const BEHAVIOURS: BehaviourDef[] = [
         hint: "How many palette steps darker the art gets out of the light. 0 keeps the scene as it is and only adds the light." },
       { id: "brighten", label: "Brighten", min: 0, max: 3, step: 1, default: 1, format: "steps",
         hint: "How many palette steps brighter the art gets right by the lamp." },
+      { id: "edge", label: "Edge", min: 0, max: 1, step: 1, default: 0, kind: "select",
+        options: [{ value: 0, label: "Soft" }, { value: 1, label: "Hard" }],
+        hint: "Soft: the light fades toward its reach. Hard: a clean pool of light with the dark right outside it." },
+      shadowTint({ param: "darkness", above: 0 }),
       {
         id: "motion", label: "Lamp", min: 0, max: 2, step: 1, default: 1, kind: "select",
         options: [{ value: 0, label: "Still" }, { value: 1, label: "Sway" }, { value: 2, label: "Flicker" }],
@@ -1232,8 +1362,8 @@ export const BEHAVIOURS: BehaviourDef[] = [
       { id: "drift", label: "Sway", min: 0.5, max: 8, step: 0.5, default: 2, format: "px", showIf: { param: "motion", values: [1] } },
       { id: "flicker", label: "Flicker", min: 0.1, max: 1, step: 0.01, default: 0.4, format: "pct", showIf: { param: "motion", values: [2] } },
       { ...speed(1), showIf: { param: "motion", values: [1, 2] } },
-      ...surface,
-      delay,
+      ...reliefUnclipped(surface),
+      { ...delay, showIf: { param: "motion", values: [1, 2] } },
       ...wave(0, { effect: true, also: [{ param: "motion", values: [1, 2] }] }),
     ],
   },
@@ -1271,7 +1401,8 @@ export const BEHAVIOURS: BehaviourDef[] = [
         hint: "How many palette steps darker the highlights get away from the light." },
       { id: "brighten", label: "Brighten", min: 0, max: 3, step: 1, default: 1, format: "steps",
         hint: "How many palette steps brighter the highlights get right in the light (the brightest shade can't go higher)." },
-      speed(1),
+      shadowTint({ param: "darkness", above: 0 }),
+      { ...speed(1), showIf: { param: "drift", above: 0 } },
       ...surface,
       delay,
       ...wave(0, { effect: true }),
@@ -1301,7 +1432,8 @@ export const BEHAVIOURS: BehaviourDef[] = [
         hint: "How many palette steps brighter the art gets right by a lamp." },
       { id: "darkness", label: "Darkness", min: 0, max: 4, step: 1, default: 1, format: "steps",
         hint: "How many palette steps darker the art gets out of the light. 0 keeps the scene as it is and only adds the glow." },
-      { id: "height", label: "Lamp Z", min: 1, max: 32, step: 1, default: 4, format: "px",
+      shadowTint({ param: "darkness", above: 0 }),
+      { id: "height", label: "Lamp Z", min: 1, max: 32, step: 1, default: 4, format: "px", advanced: true,
         hint: "How far the lamps stand in front of the art. Close, the light rakes across bumps; far, it falls evenly." },
       {
         id: "motion", label: "Lamps", min: 0, max: 2, step: 1, default: 1, kind: "select",
@@ -1315,8 +1447,12 @@ export const BEHAVIOURS: BehaviourDef[] = [
         hint: "Each its own: every separate lamp flickers on its own. Together: they all dim at once, like lights on one circuit.",
       },
       { ...speed(1), showIf: { param: "motion", values: [1, 2] } },
-      ...surface,
-      delay,
+      ...surface.map((p) => p.id !== "tint" ? p : {
+        ...p, max: 2,
+        options: [{ value: 0, label: "From the art" }, { value: 2, label: "Each lamp's own" }, { value: 1, label: "Pick" }],
+        hint: "From the art keeps the art's own colours. Each lamp's own tints what a lamp lights with the colour that lamp is painted in. Pick tints it with a colour of your choice. Both tints add new colours.",
+      }),
+      { ...delay, showIf: { param: "motion", values: [1, 2] } },
       ...wave(0, { effect: true, also: [{ param: "motion", values: [1, 2] }] }),
     ],
   },
@@ -1347,6 +1483,8 @@ export const BEHAVIOURS: BehaviourDef[] = [
         options: [{ value: 0, label: "Single" }, { value: 1, label: "Double" }],
         hint: "Double: a flash, a flicker of dark, then a second flash, the way real lightning often looks.",
       },
+      { id: "flash", label: "Flash length", min: 0.25, max: 3, step: 0.05, default: 1, format: "pct",
+        hint: "How long a flash lasts and takes to fade. 100% is about 0.8 seconds." },
       direction("Light from", 60),
       { id: "steps", label: "Strength", min: 1, max: 3, step: 1, default: 2, format: "steps",
         hint: "How many palette steps brighter a flash makes the faces turned toward it." },
@@ -1389,13 +1527,17 @@ export const BEHAVIOURS: BehaviourDef[] = [
       },
       { id: "height", label: "Height", min: 5, max: 85, step: 1, default: 30, format: "deg",
         hint: "How high the light stands. Low light casts long shadows; high light short ones." },
+      { id: "ground", label: "Ground", min: 0.1, max: 1, step: 0.01, default: 0.25, format: "pct",
+        hint: "How much of the ground you see: low, looking along it, shadows lie flat. 100%, looking down on it, they reach as far up and down as sideways." },
       { id: "fade", label: "Fade", min: 0, max: 1, step: 0.01, default: 0.4, format: "pct",
-        hint: "How much the shadow pales toward its far end. Use Steps: Dither for a soft fade." },
+        hint: "How much the shadow pales toward its far end. With Shading: Bands it only shows from Strength 2." },
       { id: "steps", label: "Strength", min: 1, max: 3, step: 1, default: 1, format: "steps",
         hint: "How many palette steps darker the shadows are." },
-      speed(1),
-      stepsOnly,
-      delay,
+      { ...speed(1), showIf: { param: "motion", values: [0, 1] } },
+      { ...stepsOnly, default: 1 },
+      { ...surface.find((p) => p.id === "tint")!, hint: "From the art keeps the art's own darker colours. Pick also mixes a colour of your choice into the shadows, like evening blue, which adds new colours." },
+      { ...surface.find((p) => p.id === "opacity")!, hint: "How much of your colour the shadows take." },
+      { ...delay, showIf: { param: "motion", values: [0, 1] } },
       ...wave(0, { effect: true, also: [{ param: "motion", values: [0, 1] }] }),
     ],
   },
@@ -1422,6 +1564,8 @@ export const BEHAVIOURS: BehaviourDef[] = [
         hint: "How big the cells of the net are." },
       { id: "amount", label: "Lines", min: 0.05, max: 0.6, step: 0.01, default: 0.28, format: "pct",
         hint: "How thick the bright lines are." },
+      { id: "flatten", label: "Tilt", min: 0, max: 0.8, step: 0.01, default: 0, format: "pct",
+        hint: "Squashes the net flat, as on a pool floor you look along. 0: seen straight on, like a wall." },
       { id: "steps", label: "Strength", min: 1, max: 3, step: 1, default: 1, format: "steps",
         hint: "How many palette steps brighter the lines are." },
       direction("Flow", 0),
@@ -1454,14 +1598,14 @@ export const BEHAVIOURS: BehaviourDef[] = [
       { id: "layout", label: "Source", min: 0, max: 1, step: 1, default: 1, kind: "select",
         options: [{ value: 0, label: "Scattered" }, { value: 1, label: "Placed" }],
         hint: "Scattered spreads beams across the area. Placed uses an opening." },
-      { id: "sourceX", label: "Origin X", min: -1, max: 2, step: 0.01, default: 0.2, format: "pct",
-        showIf: { param: "layout", values: [1] }, hint: "Across the area: 0% is left, 100% is right. Can sit outside." },
-      { id: "sourceY", label: "Origin Y", min: -1, max: 2, step: 0.01, default: -0.05, format: "pct",
+      { id: "sourceX", label: "Origin X", min: -1, max: 2, step: 0.01, default: 0.2, format: "pct", advanced: true,
+        showIf: { param: "layout", values: [1] }, hint: "Across the area: 0% is left, 100% is right. Can sit outside. You can also drag its marker on the canvas." },
+      { id: "sourceY", label: "Origin Y", min: -1, max: 2, step: 0.01, default: -0.05, format: "pct", advanced: true,
         showIf: { param: "layout", values: [1] }, hint: "Down the area: 0% is top, 100% is bottom. Can sit outside." },
       { id: "spread", label: "Spread", min: 0, max: 120, step: 1, default: 8, format: "deg",
-        showIf: { param: "layout", values: [1] }, hint: "Angle between the outer beams. Zero brings them together." },
+        showIf: [{ param: "layout", values: [1] }, { param: "count", above: 1 }], hint: "Angle between the outer beams. Zero brings them together." },
       { id: "opening", label: "Opening", min: 0, max: 1, step: 0.01, default: 0.2, format: "pct",
-        showIf: { param: "layout", values: [1] }, hint: "Width of the opening, across the beams, as a share of the area. Zero is one point." },
+        showIf: [{ param: "layout", values: [1] }, { param: "count", above: 1 }], hint: "Width of the opening, across the beams, as a share of the area. Zero is one point." },
       { id: "variety", label: "Variation", min: 0, max: 1, step: 0.01, default: 0.6, format: "pct",
         showIf: { param: "layout", values: [1] }, hint: "Uneven spacing, widths and brightness. Reroll changes the grouping." },
       { id: "count", label: "Beams", min: 1, max: 8, step: 1, default: 3, format: "num",
@@ -1478,6 +1622,8 @@ export const BEHAVIOURS: BehaviourDef[] = [
         hint: "How far the beams drift sideways." },
       { id: "motes", label: "Motes", min: 0, max: 1, step: 0.05, default: 0.5, format: "pct",
         hint: "Specks of dust that drift down the beams and catch the light." },
+      { id: "moteSize", label: "Mote size", min: 1, max: 3, step: 1, default: 1, format: "px", showIf: { param: "motes", above: 0 },
+        hint: "How big the largest specks are." },
       speed(1),
       ...look,
       delay,
@@ -1546,6 +1692,13 @@ export const BEHAVIOURS: BehaviourDef[] = [
         options: [{ value: 0, label: "Loop" }, { value: 1, label: "Ping-pong" }],
         hint: "Loop: brightest wraps back to darkest, the classic look for neon and conveyors. Ping-pong: up the ramp and back down, never jumping, for lava and glows.",
       },
+      {
+        id: "pick", label: "Colours", min: 0, max: 2, step: 1, default: 0, kind: "select",
+        options: [{ value: 0, label: "All" }, { value: 1, label: "Brightest" }, { value: 2, label: "Darkest" }],
+        hint: "Which of the area's colours take part. Brightest: only the glow of a sign, say; its frame stays as painted.",
+      },
+      { id: "share", label: "Share", min: 0.1, max: 1, step: 0.01, default: 0.5, format: "pct", showIf: { param: "pick", values: [1, 2] },
+        hint: "How many of the area's colours that is." },
       speed(2, 16, "Speed"),
       { id: "band", label: "Band", min: 0, max: 16, step: 1, default: 3, format: "px",
         hint: "Width of each colour band as the colours flow. 0: the whole area changes together." },
@@ -1613,10 +1766,10 @@ export const BEHAVIOURS: BehaviourDef[] = [
         options: [{ value: 0, label: "From the art" }, { value: 1, label: "Scatter" }, { value: 2, label: "Whole layer" }],
         hint: "From the art animates the stars already drawn in the painted area, in place. Scatter places new ones. Whole layer is for a layer that holds only stars: every shape on it twinkles, and big drawn stars shrink and grow in their own colours.",
       },
-      { id: "sensitivity", label: "Sensitivity", min: 0, max: 1, step: 0.01, default: 0.5, format: "pct", structural: true,
+      { id: "sensitivity", label: "Sensitivity", min: 0, max: 1, step: 0.01, default: 0.5, format: "pct", structural: true, advanced: true,
         showIf: { param: "source", values: [0] },
         hint: "How much brighter than the sky around it a speck must be to count as a star. Raise it to catch faint stars." },
-      { id: "maxSize", label: "Max size", min: 1, max: 60, step: 1, default: 12, format: "px", structural: true,
+      { id: "maxSize", label: "Max size", min: 1, max: 60, step: 1, default: 12, format: "px", structural: true, advanced: true,
         showIf: { param: "source", values: [0] },
         hint: "Bright shapes with more pixels than this are left alone: the moon, clouds, lit windows." },
       { id: "count", label: "Count", min: 1, max: 600, step: 1, default: 40, format: "num", structural: true,
@@ -1632,14 +1785,20 @@ export const BEHAVIOURS: BehaviourDef[] = [
         ],
         hint: "Mixed is mostly dots with some plus-shapes and a few big sparkles. Picked uses the shapes you pick from the art below.",
       },
-      { id: "spacing", label: "Spacing", min: 0, max: 16, step: 1, default: 3, format: "px", structural: true,
+      {
+        id: "colours", label: "Colours", min: 0, max: 2, step: 1, default: 0, kind: "select", structural: true,
+        showIf: [{ param: "source", values: [1] }, { param: "shape", values: [0, 1, 2] }],
+        options: [{ value: 0, label: "One" }, { value: 1, label: "Warm & cool" }, { value: 2, label: "A few" }],
+        hint: "One: every star in your colour. Warm & cool: some lean orange, some blue, as in a real sky. A few: each star takes one of the colours you pick.",
+      },
+      { id: "spacing", label: "Spacing", min: 0, max: 16, step: 1, default: 3, format: "px", structural: true, advanced: true,
         showIf: { param: "source", values: [1] },
         hint: "Smallest gap between two stars, so they don't clump." },
       { id: "depth", label: "Depth", min: 0, max: 1, step: 0.01, default: 0.5, format: "pct",
         showIf: { param: "source", values: [1] },
         hint: "Some stars are fainter than others, as if further away." },
       { id: "twinkle", label: "Twinkle", min: 0, max: 1, step: 0.01, default: 0.7, format: "pct",
-        hint: "How far stars dim: a little, down to a small core, or winking out completely." },
+        hint: "How far stars dim: down to a small core, or winking out completely. Below about 30% only some of them do; at 0 they all hold still." },
       speed(2, 8),
       { id: "variation", label: "Variation", min: 0, max: 1, step: 0.01, default: 0.6, format: "pct", structural: true,
         hint: "Some stars twinkle two or three times as fast as others." },
@@ -1647,6 +1806,11 @@ export const BEHAVIOURS: BehaviourDef[] = [
         hint: "Share of stars that flash a little cross when they're brightest." },
       { id: "shooting", label: "Meteors", min: 0, max: 3, step: 1, default: 0, format: "num",
         hint: "How many streak across the painted area every 4 seconds." },
+      { id: "meteorTail", label: "Meteor tail", min: 2, max: 24, step: 1, default: 7, format: "px", showIf: { param: "shooting", above: 0 },
+        hint: "How long the streak behind a meteor is." },
+      { id: "meteorWay", label: "Meteors fly", min: 0, max: 3, step: 1, default: 0, kind: "select", showIf: { param: "shooting", above: 0 },
+        options: [{ value: 0, label: "Both ways" }, { value: 1, label: "→ Right" }, { value: 2, label: "← Left" }, { value: 3, label: "Straight down" }] },
+      ...wave(0, { effect: true }),
     ],
   },
   {
@@ -1707,31 +1871,39 @@ export const BEHAVIOURS: BehaviourDef[] = [
         hint: "How far each particle drifts from its home (Float) or sways while travelling." },
       { id: "fade", label: "Fade", min: 0, max: 1, step: 0.01, default: 0.5, format: "pct", showIf: EMITTER,
         hint: "How much of its life a particle spends fading out: 100% fades the whole way, 0 stays solid and pops out at the end. It always fades in as it comes out." },
-      { ...variation(0.5), hint: "Each particle gets its own timing, distance and size; some live twice as fast. 0 = all alike." },
+      { ...variation(0.5), showIf: { param: "style", values: [1], or: [{ param: "motion", values: [1, 2] }] },
+        hint: "Emitter: each particle gets its own timing, distance and size; some live twice as fast. 0 = all alike. Fireflies: above 30% some cross the area faster than others." },
       { ...direction("Flies toward", 90), showIf: EMITTER,
         hint: "Where the particles fly. Straight up is 90°." },
       { id: "spread", label: "Spread", min: 0, max: 360, step: 1, default: 50, format: "deg", showIf: EMITTER,
         hint: "How wide the cone they fly out in is. 360° sends them out all around, like a burst of sparks." },
-      { id: "gravity", label: "Gravity", min: -16, max: 16, step: 0.5, default: 0, format: "px", showIf: EMITTER,
+      { id: "gravity", label: "Gravity", min: -16, max: 16, step: 0.5, default: 0, format: "px", advanced: true, showIf: EMITTER,
         hint: "Bends their path: they sink this far by the end of their life, like sparks falling back. Below 0 they float up, like embers." },
-      { id: "wobble", label: "Wobble", min: 0, max: 4, step: 0.1, default: 0, format: "px", showIf: EMITTER,
+      { id: "wobble", label: "Wobble", min: 0, max: 4, step: 0.1, default: 0, format: "px", advanced: true, showIf: EMITTER,
         hint: "How far they weave side to side on their way, like embers in hot air." },
-      { id: "bursts", label: "Bursts", min: 0, max: 4, step: 1, default: 0, format: "num", showIf: EMITTER,
+      { id: "bursts", label: "Bursts", min: 0, max: 4, step: 1, default: 0, format: "num", advanced: true, showIf: EMITTER,
         hint: "0: a steady stream. 1 to 4: they come out in that many puffs per cycle." },
       {
-        id: "pxSize", label: "Size", min: 0, max: 3, step: 1, default: 2, kind: "select", showIf: EMITTER,
-        options: [{ value: 0, label: "1 px" }, { value: 1, label: "2 px" }, { value: 2, label: "Mix" }, { value: 3, label: "Plus" }],
-        hint: "1 px or 2 px squares, a mix of both, or a little plus.",
+        id: "pxSize", label: "Shape", min: 0, max: 4, step: 1, default: 2, kind: "select", showIf: EMITTER,
+        options: [{ value: 0, label: "1 px" }, { value: 1, label: "2 px" }, { value: 2, label: "Mix" }, { value: 3, label: "Plus" }, { value: 4, label: "Picked" }],
+        hint: "1 px or 2 px squares, a mix of both, a little plus, or shapes you pick from your art in their own colours.",
       },
+      { id: "trail", label: "Trail", min: 0, max: 8, step: 1, default: 0, format: "px", showIf: EMITTER,
+        hint: "How far a fading streak runs behind each particle, like a spark's." },
+      { id: "halo", label: "Glow", min: 0, max: 1, step: 0.01, default: 0, format: "pct", showIf: EMITTER,
+        hint: "A soft ring of its own colour around each particle." },
       {
-        id: "size", label: "Shape", min: 0, max: 2, step: 1, default: 0, kind: "select", showIf: FIREFLIES,
+        id: "size", label: "Shape", min: 0, max: 3, step: 1, default: 0, kind: "select", showIf: FIREFLIES,
         options: [
           { value: 0, label: "1 px" },
           { value: 1, label: "2 px" },
           { value: 2, label: "Plus" },
-        ] },
+          { value: 3, label: "Picked" },
+        ],
+        hint: "Picked: shapes you pick from your art, in their own colours: butterflies, fish, petals.",
+      },
       {
-        id: "colours", label: "Colour", min: 0, max: 1, step: 1, default: 0, kind: "select", showIf: EMITTER,
+        id: "colours", label: "Colour", min: 0, max: 1, step: 1, default: 0, kind: "select", showIf: [EMITTER, { param: "pxSize", values: [0, 1, 2, 3] }],
         options: [{ value: 0, label: "From the art" }, { value: 1, label: "Pick" }],
         hint: "From the art: each particle takes the brightest colours where it comes out (a torch gives off its flame's colours) and fades through the art's own colours into what's behind it. Pick: a colour of your choice, fading in its own shades into what's behind it.",
       },
@@ -1740,14 +1912,14 @@ export const BEHAVIOURS: BehaviourDef[] = [
       { id: "drag", label: "Drag", min: 0, max: 1, step: 0.01, default: 0.4, format: "pct", advanced: true, showIf: EMITTER,
         hint: "They slow down as they go: 0 keeps an even speed, 100% shoots out and settles." },
       {
-        id: "shrink", label: "Shrink", min: 0, max: 1, step: 1, default: 1, kind: "select", advanced: true, showIf: [EMITTER, { param: "pxSize", values: [1, 2, 3] }],
+        id: "shrink", label: "Shrink", min: 0, max: 1, step: 1, default: 1, kind: "select", advanced: true, showIf: [EMITTER, { param: "pxSize", values: [1, 2, 3, 4] }],
         options: [{ value: 1, label: "On" }, { value: 0, label: "Off" }],
-        hint: "On: 2 px squares and pluses become single pixels as they fade.",
+        hint: "On: anything bigger becomes a single pixel as it fades.",
       },
       {
-        id: "look", label: "Fade look", min: 0, max: 2, step: 1, default: 0, kind: "select", advanced: true, showIf: EMITTER,
-        options: [{ value: 0, label: "Both" }, { value: 1, label: "Colours" }, { value: 2, label: "Dither" }],
-        hint: "Colours: a particle steps down through the art's colours toward what's behind it. Dither: its pixels drop out in a pattern. Both: first the colours, then the dither.",
+        id: "look", label: "Fade look", min: 0, max: 3, step: 1, default: 0, kind: "select", advanced: true, showIf: EMITTER,
+        options: [{ value: 0, label: "Both" }, { value: 1, label: "Colours" }, { value: 2, label: "Dither" }, { value: 3, label: "See-through" }],
+        hint: "See-through: it simply lets more and more of what's behind it show, which adds new colours. Colours: a particle steps down through the art's colours toward what's behind it. Dither: its pixels drop out in a pattern. Both: first the colours, then the dither.",
       },
       {
         id: "bounds", label: "Edges", min: 0, max: 1, step: 1, default: 0, kind: "select", advanced: true, showIf: EMITTER,
@@ -1840,7 +2012,7 @@ export const BEHAVIOURS: BehaviourDef[] = [
         options: [{ value: 0, label: "Base" }, { value: 1, label: "Centre" }],
         hint: "Base keeps the opposite side planted. Centre stretches both ends outward.",
       },
-      { id: "volume", label: "Volume", min: 0, max: 1, step: 0.01, default: 0.6, format: "pct",
+      { id: "volume", label: "Volume", min: 0, max: 1, step: 0.01, default: 0.6, format: "pct", advanced: true,
         hint: "Gets thinner when taller and wider when squashed." },
       ...objectSplit,
       ...wave(90),
@@ -1875,16 +2047,21 @@ export const BEHAVIOURS: BehaviourDef[] = [
         hint: "How far it rocks to each side.", showIf: { param: "mode", values: [0] } },
       speed(1, 8),
       {
-        id: "pivot", label: "Pivot", min: 0, max: 4, step: 1, default: 1, kind: "select",
+        id: "pivot", label: "Pivot", min: 0, max: 5, step: 1, default: 1, kind: "select",
         options: [
           { value: 0, label: "Centre" },
           { value: 1, label: "Top" },
           { value: 2, label: "Bottom" },
           { value: 3, label: "Left" },
           { value: 4, label: "Right" },
+          { value: 5, label: "Placed" },
         ],
-        hint: "Top for hanging signs and pendulums, Bottom for things planted in the ground, Centre for wheels and fans.",
+        hint: "Top for hanging signs and pendulums, Bottom for things planted in the ground, Centre for wheels and fans. Placed: wherever you drag its marker on the canvas, e.g. the hub of a windmill or an elbow.",
       },
+      { id: "pivotX", label: "Pivot X", min: 0, max: 1, step: 0.01, default: 0.5, format: "pct", advanced: true, showIf: { param: "pivot", values: [5] },
+        hint: "Where the pivot is, from the left edge of the picture. You can also drag its marker on the canvas." },
+      { id: "pivotY", label: "Pivot Y", min: 0, max: 1, step: 0.01, default: 0.5, format: "pct", advanced: true, showIf: { param: "pivot", values: [5] },
+        hint: "Where the pivot is, from the top edge of the picture." },
       { id: "reverse", label: "Direction", min: 0, max: 1, step: 1, default: 0, kind: "select",
         options: [{ value: 0, label: "↻ Clockwise" }, { value: 1, label: "↺ Counter" }],
         showIf: { param: "mode", values: [1] } },
@@ -1897,7 +2074,7 @@ export const BEHAVIOURS: BehaviourDef[] = [
         hint: "RotSprite keeps outlines smooth and tidy at any angle. Shear slides whole rows and columns, so every pixel of the art is kept exactly. Nearest is the raw pixel rotation." },
       ...objectSplit,
       ...wave(270),
-      gapFill, delay, dwell,
+      gapFill, delay, { ...dwell, showIf: { param: "mode", values: [0] } },
       ...feather(0),
     ],
   },
@@ -1926,7 +2103,13 @@ export const BEHAVIOURS: BehaviourDef[] = [
         options: [{ value: 0, label: "Bottom" }, { value: 1, label: "Top" }],
         hint: "Bottom for things standing up, Top for things hanging down.",
       },
-      { id: "stiffness", label: "Stiffness", min: 0.5, max: 3, step: 0.05, default: 1.3, format: "num",
+      {
+        id: "toward", label: "Leans", min: 0, max: 2, step: 1, default: 0, kind: "select",
+        options: [{ value: 0, label: "Both ways" }, { value: 1, label: "→ Right" }, { value: 2, label: "← Left" }],
+        hint: "Both ways: it swings through its resting pose. Right or Left: it's pushed over to that side and comes back, as in a steady wind.",
+      },
+      { ...gusts(0), hint: "The wind swells and calms over the loop, so it sometimes barely moves. 0: every swing goes as far." },
+      { id: "stiffness", label: "Stiffness", min: 0.5, max: 3, step: 0.05, default: 1.3, format: "num", advanced: true,
         hint: "1 leans like a straight pole. Higher bends only the upper part, like a tree trunk." },
       ...objectSplit,
       ...wave(90),
@@ -1961,7 +2144,7 @@ export const BEHAVIOURS: BehaviourDef[] = [
       },
       ...objectSplit,
       ...wave(90, { outward: true }),
-      gapFill, delay, dwell,
+      { ...gapFill, retired: true }, delay, { ...dwell, showIf: { param: "beat", values: [0] } },
       ...feather(0),
     ],
   },
@@ -2000,7 +2183,7 @@ export const BEHAVIOURS: BehaviourDef[] = [
         showIf: { param: "mode", values: [1] } },
       ...objectSplit,
       ...wave(90),
-      gapFill, delay, dwell,
+      gapFill, delay, { ...dwell, showIf: { param: "mode", values: [0] } },
       ...feather(0),
     ],
   },
@@ -2026,7 +2209,10 @@ export const BEHAVIOURS: BehaviourDef[] = [
       speed(1, 8, "Hops"),
       { id: "squash", label: "Squash", min: 0, max: 4, step: 0.1, default: 1, format: "px",
         hint: "How much it flattens on landing and stretches in the air." },
-      { id: "volume", label: "Volume", min: 0, max: 1, step: 0.01, default: 0.6, format: "pct" },
+      { id: "pause", label: "Pause", min: 0, max: 0.8, step: 0.01, default: 0, format: "pct",
+        hint: "Rest on the ground between hops, as part of each cycle." },
+      { id: "volume", label: "Volume", min: 0, max: 1, step: 0.01, default: 0.6, format: "pct", advanced: true, showIf: { param: "squash", above: 0 },
+        hint: "Gets wider when squashed and thinner in the air." },
       ...objectSplit,
       ...wave(90),
       gapFill, delay,
@@ -2053,9 +2239,9 @@ export const BEHAVIOURS: BehaviourDef[] = [
     params: [
       speed(1, 4),
       {
-        id: "pattern", label: "Pattern", min: 0, max: 3, step: 1, default: 0, kind: "select",
-        options: [{ value: 0, label: "Dither" }, { value: 1, label: "Noise" }, { value: 2, label: "Wipe" }, { value: 3, label: "Burn" }],
-        hint: "Dither: an even checker pattern thins it out, like a classic fade. Noise: pixels go at random. Wipe: it dissolves from one side to the other with a dithered edge. Burn: it burns away like paper, a glowing edge with a charred band behind it and sparks lifting off, only on the art itself, then fades back in.",
+        id: "pattern", label: "Pattern", min: 0, max: 4, step: 1, default: 0, kind: "select",
+        options: [{ value: 0, label: "Dither" }, { value: 1, label: "Noise" }, { value: 2, label: "Wipe" }, { value: 3, label: "Burn" }, { value: 4, label: "Fade" }],
+        hint: "Dither: an even checker pattern thins it out, like a classic fade. Noise: pixels go at random. Wipe: it dissolves from one side to the other with a dithered edge. Burn: it burns away like paper, a glowing edge with a charred band behind it and sparks lifting off, only on the art itself, then fades back in. Fade: the whole of it goes see-through, which adds new colours.",
       },
       { ...direction("Wipes toward", 0), showIf: { param: "pattern", values: [2, 3] },
         hint: "Where the dissolve travels: the opposite side goes first." },
@@ -2066,6 +2252,8 @@ export const BEHAVIOURS: BehaviourDef[] = [
         options: [{ value: 0, label: "Fire" }, { value: 1, label: "From the art" }, { value: 2, label: "Pick" }],
         hint: "Fire: a yellow and orange glowing edge, sparks that cool from white-hot through yellow and orange to red (adds those colours). From the art: the art's warmest bright colour for the edge and sparks. Pick: your colour. The charred band is always the art's darkest colour.",
       },
+      { id: "edge", label: "Edge width", min: 1, max: 4, step: 1, default: 1, format: "px", showIf: { param: "pattern", values: [3] },
+        hint: "How wide the glowing edge is. The charred band behind it grows with it." },
       { id: "fade", label: "Fade time", min: 0.05, max: 0.5, step: 0.01, default: 0.2, format: "pct",
         hint: "How much of each cycle dissolving out takes (coming back takes as long)." },
       { id: "gone", label: "Gone for", min: 0, max: 0.9, step: 0.01, default: 0.2, format: "pct",
@@ -2076,6 +2264,78 @@ export const BEHAVIOURS: BehaviourDef[] = [
     ],
   },
 ];
+
+/**
+ * Effects on an empty layer (rain on a layer of its own) work with the
+ * picture under it: they light, tint and take their colours from what you
+ * see there. Zones from before this saw an empty layer, and keep doing so.
+ */
+const beneath: ParamDef = {
+  id: "beneath", label: "Reads", min: 0, max: 1, step: 1, default: 1, kind: "select", advanced: true, retired: true,
+  options: [{ value: 1, label: "Layers below" }, { value: 0, label: "This layer" }],
+  hint: "On an empty layer: whether the effect works with the picture on the layers below it, or only with its own.",
+};
+
+/** Shimmer and Palette cycle change the art's own pixels: they need some on their layer. */
+export const readsBelow = (id: BehaviourId) => EFFECTS.has(id) && id !== "shimmer" && id !== "cycle";
+
+/** How a mode plays now (On), or as zones from before that keep playing (Off; see ADDED_PARAMS in persist.ts). */
+const nowOn = (id: string, label: string, hint: string): ParamDef => ({
+  id, label, min: 0, max: 1, step: 1, default: 1, kind: "select", advanced: true, retired: true,
+  options: [{ value: 1, label: "On" }, { value: 0, label: "Off" }], hint,
+});
+const tintAlone = nowOn("tintAlone", "Tint alone", "Whether a picked colour lights the scene while Darkness and Brighten are both 0.");
+const NOW_ON: Partial<Record<BehaviourId, ParamDef>> = {
+  relight: tintAlone, emit: tintAlone, wander: tintAlone,
+  smoke: nowOn("clearSky", "See-through", "Over nothing, a picked colour fades by being see-through."),
+  stars: nowOn("faintTwinkle", "Faint twinkle", "At a low Twinkle, a few of the stars still dim."),
+};
+
+/** What each setting is about, where it means the same in every mode. */
+const GROUP: Record<ParamGroup, string[]> = {
+  what: ["source", "sensitivity", "maxSize", "whole", "clip", "where", "highlights", "count", "depth", "layers", "spacing", "style", "place", "srcX", "srcY",
+    "endX", "endY", "lightX", "lightY", "sourceX", "sourceY", "layout", "variation", "variety", "pick", "share", "drawings", "motes", "shooting", "glints", "ripples",
+    "embers", "beneath", "reach", "splashes", "sparkle", "lights", "rings"],
+  motion: ["strength", "direction", "gusts", "spread", "path", "flutter", "follow", "stiffness", "roots", "pivot", "pivotX", "pivotY", "flow", "softness", "widen",
+    "sway", "jitter", "fall", "land", "travel", "distance", "gravity", "wobble", "drag", "bounds", "arc", "turn", "motion", "reverse", "order", "drift", "centre",
+    "tumble", "loops", "loopSize", "lick", "waveLength", "tongue", "squash", "volume", "angle", "axis", "toward", "pin", "band", "sheets", "riseCurve", "meteorWay",
+    "perspective", "amount", "mode", "ramp", "opening"],
+  timing: ["speed", "pace", "pause", "delay", "dwell", "hold", "life", "rate", "rest", "gone", "together", "glintSpeed", "rippleSpeed", "puffRate", "bursts", "double",
+    "flash", "beat", "twinkle", "blink", "flicker", "shimmer", "lightning"],
+  look: [],
+  pieces: ["split", "pieceSize", "stagger", "blades", "bladeLength", "anchor"],
+  smoothing: ["wave", "waveFrom", "waveDir", "waveHold", "waveBand", "feather", "inbetween"],
+};
+const GROUP_OF = new Map(Object.entries(GROUP).flatMap(([g, ids]) => ids.map((id) => [id, g as ParamGroup])));
+/** Where a mode uses a setting for something else. */
+const GROUP_HERE: Partial<Record<BehaviourId, Record<string, ParamGroup>>> = {
+  breathe: { depth: "motion" },
+  stretch: { anchor: "motion", direction: "motion", shape: "motion" },
+  lean: { anchor: "motion" },
+  dissolve: { fade: "timing" },
+  shine: { mode: "what", turn: "motion" },
+  glow: { mode: "what" },
+  sparkle: { direction: "motion" },
+  boil: { amount: "motion" },
+  caustics: { amount: "look" },
+  cycle: { ramp: "what" },
+  wave: { spread: "motion" },
+  letters: { spread: "timing" },
+  clouds: { mode: "what", depth: "motion" },
+};
+
+function groupHere(def: BehaviourDef, p: ParamDef): ParamGroup {
+  const here = GROUP_HERE[def.id]?.[p.id];
+  if (here) return here;
+  // Variation belongs to the pieces where there are pieces to vary.
+  if (p.id === "variation" && def.params.some((q) => q.id === "split")) return "pieces";
+  return GROUP_OF.get(p.id) ?? "look";
+}
+
+export const BEHAVIOURS: BehaviourDef[] = DEFS.map((def) => ({
+  ...def,
+  params: [...def.params, ...(NOW_ON[def.id] ? [NOW_ON[def.id]!] : []), ...(readsBelow(def.id) ? [beneath] : [])].map((p) => ({ ...p, group: groupHere(def, p) })),
+}));
 
 const BY_ID = new Map(BEHAVIOURS.map((b) => [b.id, b]));
 
@@ -2091,6 +2351,7 @@ export function defaultParams(id: BehaviourId): Record<string, number> {
 
 /** Whether a param's control is shown, given the zone's other settings. */
 export function paramVisible(p: ParamDef, params: Record<string, number>, def: BehaviourDef) {
+  if (p.retired && param(params, def, p.id) === p.default) return false;
   if (!p.showIf) return true;
   const holds = (c: Condition): boolean => {
     const v = param(params, def, c.param);
@@ -2219,17 +2480,6 @@ export const DAYNIGHT_PARKED: Omit<BehaviourDef, "id"> & { id: string } = {
     ],
   };
 
-/** The Light category: modes that light the art from its shape (normals) and step it along its own palette. */
-export const LIGHT_MODES: BehaviourId[] = ["light", "relight", "wander", "emit", "lightning", "shadows", "caustics", "rays"];
-
-/**
- * Effects draw over the art or recolour it without moving it (snow, shine,
- * a palette cycle…); every other zone moves the art's pixels.
- */
-export const EFFECTS = new Set<BehaviourId>([
-  "particles", "smoke", "falling", "rain", "snow", "drip", "stars", "shine", "sparkle", "glow", "shimmer", "cycle",
-  ...LIGHT_MODES,
-]);
 
 /**
  * Zones other zones can be stacked on: every one that moves pixels. They

@@ -89,7 +89,7 @@ export function renderWander(
   const dark = P("darkness");
   const bright = P("brighten");
   const range = dark + bright;
-  if (n === 0 || range <= 0) return;
+  if (n === 0 || (range <= 0 && (P("tint") !== 1 || !P("tintAlone")))) return;
   // The brightest share of the area takes the light.
   const thr = wd.sorted[clamp(Math.floor((1 - P("highlights")) * n), 0, n - 1)];
   const t0 = cycles(P("speed")) * ph + P("delay");

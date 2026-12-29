@@ -1,6 +1,6 @@
 import { getBehaviour, param } from "./behaviours";
 import type { PixelImage, Zone } from "./types";
-import { blend, cycles, hexToPacked } from "./util";
+import { BAYER, TAU, blend, cycles, hexToPacked, mixColour, slotColour } from "./util";
 import type { Mode } from "./modes";
 import { effectLag } from "./wave";
 
@@ -13,6 +13,7 @@ import { effectLag } from "./wave";
  * - Ripple: thin rings leave the edge and travel outward, fading as they go,
  *   like a "tap here" highlight.
  * - Breathe: a halo grows out from the edge and shrinks back.
+ * - Steady: a halo stays, swelling a little stronger and fainter.
  * The glow spreads beyond the painted area by its reach and never covers
  * the art itself. Over transparency it leaves see-through pixels, so it
  * exports cleanly onto any background.
@@ -73,7 +74,7 @@ export function compileGlow(img: PixelImage, z: Zone, px: Int32Array): Glow {
 }
 
 export function renderGlow(
-  z: Zone, g: Glow, ph: number, out: Uint32Array,
+  z: Zone, g: Glow, w: number, ph: number, out: Uint32Array,
   /** Wave: per image pixel, how many cycles later the glow gets there. */
   lag: Float32Array | null = null,
 ) {
@@ -87,15 +88,31 @@ export function renderGlow(
     return t < 1 - pause ? t / (1 - pause) : -1;
   };
   const prog0 = progAt(0);
-  if (prog0 < 0 && !lag) return;
+  const steady = P("mode") === 2;
+  if (prog0 < 0 && !lag && !steady) return;
   const reach = Math.max(1, Math.min(GLOW_REACH, Math.round(P("reach"))));
   const thick = Math.max(1, Math.round(P("thickness")));
   const fade = P("fade") === 1;
+  const dither = P("fade") === 2;
   const color = hexToPacked(z.color);
+  // Its colour far from the outline, reached in the same three steps.
+  const outer = slotColour(z, "outer");
+  const shades = [color, color, color];
+  if (outer !== null) { shades[1] = mixColour(color, outer, 0.5); shades[2] = outer; }
   const opacity = P("opacity");
   const breathe = P("mode") === 1;
   // Fading in crisp steps rather than a smooth ramp.
   const step = (f: number) => (!fade ? 1 : f < 0.34 ? 1 : f < 0.67 ? 0.6 : 0.3);
+  /** The glow at `p`, `f` of the way (0..1) from the outline to where it ends. */
+  const paint = (p: number, f: number, strength = 1) => {
+    const col = shades[f < 0.34 ? 0 : f < 0.67 ? 1 : 2];
+    if (dither) {
+      const x = p % w, y = (p - x) / w;
+      if (Math.min(1, opacity * strength * 1.18) * (1 - f) > BAYER[(y & 3) * 4 + (x & 3)]) out[p] = (col | 0xff000000) >>> 0;
+      return;
+    }
+    out[p] = blend(out[p], col, opacity * strength * step(f));
+  };
   // Ripple: rings leave the edge one after another and travel to `reach`.
   // Each ring takes `span` of the glow time, the next starting `gap` later.
   const rings = Math.max(1, Math.round(P("rings")));
@@ -107,11 +124,19 @@ export function renderGlow(
     const d = g.dist[i];
     if (d > reach) continue;
     const prog = lag ? progAt(lag[p]) : prog0;
+    if (steady) {
+      // How far it has dimmed, in quarters: its steps draw in toward the outline.
+      const dim = prog < 0 ? 1 : Math.round(4 * (0.5 + 0.5 * Math.cos(TAU * prog))) / 4;
+      const f = (d - 1) / reach + 0.25 * dim;
+      if (fade || dither) { if (f < 1) paint(p, f); }
+      else paint(p, (d - 1) / reach, 1 - 0.35 * dim);
+      continue;
+    }
     if (prog < 0) continue;
     if (breathe) {
       // A halo out to `r` and back.
       const r = Math.round((1 - Math.abs(2 * prog - 1)) * reach);
-      if (d <= r) out[p] = blend(out[p], color, opacity * step((d - 1) / r));
+      if (d <= r) paint(p, (d - 1) / r);
       continue;
     }
     for (let k = 0; k < rings; k++) {
@@ -119,7 +144,7 @@ export function renderGlow(
       if (f < 0 || f >= 1) continue;
       const r = 1 + Math.floor(f * reach);
       if (d < r || d >= r + thick) continue;
-      out[p] = blend(out[p], color, opacity * step((r - 1) / reach));
+      paint(p, (r - 1) / reach);
       break;
     }
   }
@@ -128,5 +153,5 @@ export function renderGlow(
 export const glowMode: Mode<Glow> = {
   overlay: true,
   compile: (img, zone, c) => compileGlow(img, zone, c.px),
-  render: (img, z, c, s, t, out) => renderGlow(z, s, t, out, effectLag(img, z, c)),
+  render: (img, z, c, s, t, out) => renderGlow(z, s, img.w, t, out, effectLag(img, z, c)),
 };

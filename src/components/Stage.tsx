@@ -6,10 +6,10 @@ import { frameCount, type PixelImage, type Zone } from "../engine/types";
 import { A, packedToHex } from "../engine/util";
 import { smokeMouth } from "../engine/smoke";
 import { emitterSource } from "../engine/emitter";
-import { pickStamp } from "../engine/stars";
+
 import { stateOf } from "../engine/modes";
-import { allLayers, compiledZones, drawAhead, latestDrawn, layerStack, previewFrame, releaseFrames, renderComposite, useCompileTick, type LayerLike, type StackLayer } from "../runtime";
-import { edgeRuns, hsl, markHue, paintPieces } from "../overlay";
+import { allLayers, artFrame, artMoves, compiledZones, drawAhead, latestDrawn, layerStack, previewFrame, releaseFrames, renderComposite, shapeAt, useCompileTick, type LayerLike, type StackLayer } from "../runtime";
+import { edgeRuns, hsl, markHue, paintPieces, spotOf, spotPixel, spotShare } from "../overlay";
 import { brushOffsets, lassoIndices, magicWand, rectIndices, strokeIndices } from "../selection";
 import { objectAt } from "../smartSelect";
 import { aiAhead, aiAvailable, aiObjectAt, aiObjectLater, aiPrepare, aiReleaseSoon, useAi } from "../aiSelect";
@@ -18,6 +18,7 @@ import { PathGuide, putPosition } from "./Keyframes";
 import { zoneAt, zoneTracks } from "../engine/keys";
 import { cn, useSize } from "../ui/primitives";
 import { usePrefs } from "../shortcuts";
+import { shapeSetting, withColour, withShape } from "../zoneUI";
 import { StageTop as StageTopRaw, ViewControls as ViewControlsRaw } from "./StageChrome";
 import { StarDust as StarDustRaw } from "../ui/grid";
 import { PreviewWindow } from "./PreviewWindow";
@@ -86,6 +87,35 @@ function wandSelect(x: number, y: number, flipContiguous = false): number[] | nu
     return r.pixels;
   }
   return magicWand(image, x, y, s.wandTolerance, flipContiguous ? !s.wandContiguous : s.wandContiguous);
+}
+
+/** The pictures colours are picked from, kept while the pointer moves over them and the picker is on. */
+let sampled: { from: unknown[]; art: { frame: number; data: Uint32Array } | null; shown: { frame: number; data: Uint32Array } | null } = { from: [], art: null, shown: null };
+const dropSampled = () => {
+  sampled = { from: [], art: null, shown: null };
+};
+/** The colour at (x, y) on any layer, as the art has it; where it's transparent, or with `shown`, as it shows. 0: none. */
+function colourUnder(x: number, y: number, shown: boolean): number {
+  const s = useStore.getState();
+  if (!s.image || x < 0 || y < 0 || x >= s.image.w || y >= s.image.h) return 0;
+  // What the stage shows: the untouched art while comparing, the one zone soloed.
+  const opts = { original: s.compare, solo: s.solo !== null && s.zones.some((z) => z.id === s.solo) ? s.solo : null };
+  const from = [s.image, s.zones, s.layers, s.others, s.settings, s.art, s.labelsVersion, opts.original, opts.solo, useCompileTick.getState().tick];
+  if (!from.every((v, i) => v === sampled.from[i])) sampled = { from, art: null, shown: null };
+  const i = y * s.image.w + x;
+  if (!shown) {
+    // Art that stands still is the same picture on every frame.
+    const frame = opts.original || !artMoves(s) ? -1 : s.frame;
+    if (sampled.art?.frame !== frame) sampled.art = { frame, data: artFrame(s, s.labelsVersion, s.frame, opts).data };
+    const c = sampled.art!.data[i];
+    if (c >>> 24) return c;
+  }
+  if (sampled.shown?.frame !== s.frame) {
+    const data = sampled.shown?.data ?? new Uint32Array(s.image.w * s.image.h);
+    previewFrame(s, s.labelsVersion, s.frame, frameCount(s.settings), data, opts);
+    sampled.shown = { frame: s.frame, data };
+  }
+  return sampled.shown!.data[i] >>> 24 ? sampled.shown!.data[i] : 0;
 }
 
 const MAC = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
@@ -203,17 +233,21 @@ export function Stage() {
         last.frame = -1; // redraw
       }
 
+      const zones = s.pickPreview?.of === s.zones ? s.pickPreview.zones : s.zones;
       if (
-        ctx && (frame !== last.frame || s.zones !== last.zones || s.labelsVersion !== last.lv ||
+        ctx && (frame !== last.frame || zones !== last.zones || s.labelsVersion !== last.lv ||
         s.compare !== last.compare || s.solo !== last.solo || s.image !== last.img || s.settings !== last.settings ||
         s.layers !== last.layers || s.others !== last.others || useCompileTick.getState().tick !== last.tick)
       ) {
         let drew = true;
         const solo = s.solo !== null && s.zones.some((z) => z.id === s.solo) ? s.solo : null;
+        // The colour under the eyedropper, tried on.
+        const trying = !s.compare && zones !== s.zones;
         try {
+          if (trying) renderComposite({ ...s, zones }, s.labelsVersion, frame / n, out, { solo });
           // While playing, frames the render workers are bringing show as they
           // land, unless the picture has been standing still for too long.
-          drew = previewFrame(s, s.labelsVersion, frame, n, out, { original: s.compare, solo, wait: s.playing && now - shownAt < MAX_STILL_MS });
+          else drew = previewFrame(s, s.labelsVersion, frame, n, out, { original: s.compare, solo, wait: s.playing && now - shownAt < MAX_STILL_MS });
         } catch (err) {
           // One bad frame must never stop playback for good.
           if (!warned) console.error("Pixel Shader: frame failed to render", err);
@@ -231,11 +265,11 @@ export function Stage() {
         } else {
           ctx.putImageData(imgData, 0, 0);
           shownAt = now;
-          Object.assign(last, { frame, zones: s.zones, lv: s.labelsVersion, compare: s.compare, solo: s.solo, img: s.image, settings: s.settings, layers: s.layers, others: s.others, tick: useCompileTick.getState().tick });
+          Object.assign(last, { frame, zones, lv: s.labelsVersion, compare: s.compare, solo: s.solo, img: s.image, settings: s.settings, layers: s.layers, others: s.others, tick: useCompileTick.getState().tick });
         }
         // The rest of the loop, drawn ahead in the render workers.
         try {
-          drawAhead(s, s.labelsVersion, frame, n, out.length, { original: s.compare, solo, evict: true, playing: s.playing });
+          if (!trying) drawAhead(s, s.labelsVersion, frame, n, out.length, { original: s.compare, solo, evict: true, playing: s.playing });
         } catch (err) {
           if (!warned) console.error("Pixel Shader: frames failed to render ahead", err);
           warned = true;
@@ -248,6 +282,10 @@ export function Stage() {
   }, [image]);
 
   useEffect(() => releaseFrames, []);
+  // Nothing holds on to the pictures (of a tab since closed, say) once picking is over.
+  useEffect(() => {
+    if (tool === "picker") return dropSampled;
+  }, [tool, image]);
 
   // ---- overlay: masks and pieces -------------------------------------------
   const labelsTick = useStore((s) => s.labelsTick);
@@ -485,6 +523,7 @@ export function Stage() {
     return null;
   };
 
+
   // Touch: one finger uses the tool, two pan and pinch-zoom (whole steps, like the wheel).
   const touches = useRef(new Map<number, { x: number; y: number }>());
   const pinch = useRef<{ d: number; zoom: number; mx: number; my: number; px: number; py: number } | null>(null);
@@ -543,30 +582,20 @@ export function Stage() {
         return;
       }
       case "picker": {
-        const i = y * s.image.w + x;
         if (x < 0 || y < 0 || x >= s.image.w || y >= s.image.h) return;
-        const target = s.pickingFor ?? s.selectedZoneId;
+        const zone = s.zones.find((z) => z.id === s.pickingFor);
+        if (!zone) return s.stopPick();
         if (s.pickMode === "stamp") {
-          // Pick a star shape from the art for the Stars behaviour to scatter.
-          const zone = s.zones.find((z) => z.id === target);
-          const stamp = pickStamp(celAt(s.art, s.activeLayer, s.image, s.frame), x, y);
-          if (!zone) return s.setTool("view");
-          if (!stamp) {
-            const what = zone.behaviour === "rain" ? "a raindrop" : zone.behaviour === "snow" ? "a snowflake" : "a star";
-            return s.notify(`Click right on ${what}: a small shape that stands out from what's around it`);
-          }
-          const stamps = [...(zone.stamps ?? []), stamp].slice(-6);
-          s.updateZone(zone.id, { stamps, params: { ...zone.params, source: 1, shape: 3 } });
+          const stamp = shapeAt(s, s.labelsVersion, x, y, s.frame, { original: s.compare, solo: s.solo });
+          if (!stamp) return s.notify(`Click right on ${shapeSetting(zone)?.what ?? "a small shape"}: a small shape that stands out from what's around it`);
+          s.updateZone(zone.id, withShape(zone, stamp), null);
           s.notify(`Shape added (${stamp.w}×${stamp.h}). Pick more, or press V when done`);
           return;
         }
-        const c = celAt(s.art, s.activeLayer, s.image, s.frame).data[i];
-        if (c >>> 24 === 0) return s.notify("That pixel is transparent. Pick a coloured one");
-        const picked = s.zones.find((z) => z.id === target);
-        // A particle emitter in the art's colours takes the picked one.
-        const toPick = picked?.behaviour === "particles" && param(picked.params, getBehaviour("particles"), "style") === 1;
-        if (picked) s.updateZone(picked.id, { color: packedToHex(c), ...(toPick && { params: { ...picked.params, colours: 1 } }) });
-        s.setTool("view");
+        const c = colourUnder(x, y, e.altKey);
+        if (!c) return s.notify("Nothing there to pick a colour from");
+        s.updateZone(zone.id, withColour(zone, s.pickSlot, packedToHex(c)), null);
+        s.stopPick();
         return;
       }
       case "brush":
@@ -688,6 +717,10 @@ export function Stage() {
     const p = toImage(e);
     setHover(p);
     const d = drag.current;
+    if (!d && s.tool === "picker" && s.pickMode === "colour") {
+      const c = colourUnder(p.x, p.y, e.altKey);
+      s.previewPick(c ? packedToHex(c) : null);
+    }
     if (!d) return;
     if (d.kind === "pan") {
       s.setView({ panX: d.px + e.clientX - d.sx, panY: d.py + e.clientY - d.sy });
@@ -865,7 +898,10 @@ export function Stage() {
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
       onPointerCancel={onPointerUp}
-      onPointerLeave={() => setHover(null)}
+      onPointerLeave={() => {
+        setHover(null);
+        useStore.getState().previewPick(null);
+      }}
       // On the art, no list row is pointed at (one that went away can miss its pointerleave).
       onPointerEnter={() => useZoneHover.setState(null, true)}
       onContextMenu={(e) => e.preventDefault()}
@@ -913,6 +949,7 @@ export function Stage() {
         {!compare && <SmokeGuide zoom={zoom} />}
         {!compare && <EmitterGuide zoom={zoom} />}
         {!compare && <DriftGuide zoom={zoom} />}
+        {!compare && <SpotGuide zoom={zoom} />}
         {lasso && lasso.length > 1 && (
           <svg className="pointer-events-none absolute inset-0 size-full overflow-visible">
             {/* Dark under white so the outline reads on any art; the dashed
@@ -1511,6 +1548,60 @@ function EmitterGuide({ zoom }: { zoom: number }) {
       <path d={`M ${ex} ${ey} l ${-ux * 6 - uy * 4} ${-uy * 6 + ux * 4} M ${ex} ${ey} l ${-ux * 6 + uy * 4} ${-uy * 6 - ux * 4}`} stroke={color} strokeWidth={1.5} fill="none" />
       {handle("a", ax, ay, line ? "line start" : "particles")}
       {line && handle("b", bx, by, "line end")}
+    </svg>
+  );
+}
+
+/** Light shafts' opening, or a pivot placed by hand: a marker to drag. */
+function SpotGuide({ zoom }: { zoom: number }) {
+  const zone = useStore((s) => s.zones.find((z) => z.id === s.selectedZoneId));
+  const labelsVersion = useStore((s) => s.labelsVersion);
+  useCompileTick((t) => t.tick);
+  const t = useStore((s) => playhead(s));
+  const image = useStore((s) => s.image);
+  const [dragging, setDragging] = useState(false);
+  const svgRef = useRef<SVGSVGElement>(null);
+  if (!zone || (zone.behaviour !== "rays" && zone.behaviour !== "rotate") || !image) return null;
+  const spot = spotOf(zone, image, compiledZones(useStore.getState(), labelsVersion).get(zone.id));
+  if (!spot) return null;
+  const { x0, y0, x1, y1 } = spot.box;
+  const at = zoneAt(zone, t), def = getBehaviour(zone.behaviour);
+  const hx = (spotPixel(param(at.params, def, spot.x), x0, x1) + 0.5) * zoom;
+  const hy = (spotPixel(param(at.params, def, spot.y), y0, y1) + 0.5) * zoom;
+  const color = zoneColor(zone.id);
+
+  const onMove = (e: React.PointerEvent) => {
+    if (!dragging) return;
+    const r = svgRef.current!.getBoundingClientRect();
+    const s = useStore.getState();
+    const now = s.zones.find((z) => z.id === zone.id);
+    if (!now) return;
+    const vx = spotShare(spot, (e.clientX - r.left) / zoom - 0.5, x0, x1), vy = spotShare(spot, (e.clientY - r.top) / zoom - 0.5, y0, y1);
+    const tag = `spot:${zone.id}`, tracks = zoneTracks(now);
+    if (tracks[spot.x] || tracks[spot.y]) {
+      s.setKey(zone.id, spot.x, playhead(s), vx, tag);
+      s.setKey(zone.id, spot.y, playhead(s), vy, tag);
+    } else s.updateZone(zone.id, { params: { ...now.params, [spot.x]: vx, [spot.y]: vy } }, tag);
+  };
+
+  return (
+    <svg ref={svgRef} className="pointer-events-none absolute inset-0 size-full overflow-visible">
+      <g
+        className="pointer-events-auto cursor-grab active:cursor-grabbing"
+        onPointerDown={(e) => {
+          e.stopPropagation();
+          (e.currentTarget as Element).setPointerCapture(e.pointerId);
+          setDragging(true);
+        }}
+        onPointerMove={onMove}
+        onPointerUp={() => setDragging(false)}
+      >
+        <circle cx={hx} cy={hy} r={11} fill="transparent" />
+        <rect x={hx - 5} y={hy - 5} width={10} height={10} fill={color} stroke="black" strokeOpacity={0.6} strokeWidth={1.5} />
+        <text x={hx + 12} y={hy + 4} fontSize={11} fill={color} style={{ paintOrder: "stroke", stroke: "rgba(0,0,0,0.7)", strokeWidth: 3 }}>
+          {spot.label}
+        </text>
+      </g>
     </svg>
   );
 }

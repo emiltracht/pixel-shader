@@ -2,7 +2,7 @@ import { BLEND_MODES, type BlendMode } from "./engine/blend";
 import { frameCount } from "./engine/types";
 import { drawnFrames, frameStarts } from "./artFrames";
 import { hasMotion, indexLayers, isGroup, isPlain, mergedParent, opacityOf, type LayerInfo } from "./layers";
-import { exportFrames, insideOf, lightScene, moves, underOf, type LayerLike } from "./runtime";
+import { belowOf, exportFrames, insideOf, lightScene, moves, underOf, type LayerLike } from "./runtime";
 import type { Doc } from "./store";
 import { celHash, docToProject, uidsOf, type CelInfo } from "./bridge/convert";
 
@@ -141,7 +141,7 @@ export function docToAse(doc: Doc, labelsVersion: number): AseOut {
     const inside = insideOf(doc, labelsVersion, l);
     if (!got || !(hasMotion(got.d) || inside?.some(moves))) return null;
     // shortcut: a hand-drawn layer with a blend mode gets its effects lifted all the same (they mix a little differently in Aseprite); upgrade if users ask.
-    const loop = exportFrames(got.d, got.version, doc.settings, isPlain(l) || !!doc.art?.cels[l.id], scene, doc.art?.cels[l.id], inside, undefined, underOf(doc, labelsVersion, l, got.d, inside));
+    const loop = exportFrames(got.d, got.version, doc.settings, isPlain(l) || !!doc.art?.cels[l.id], scene, doc.art?.cels[l.id], inside, undefined, underOf(doc, labelsVersion, l, got.d, inside), { info: l, below: belowOf(doc, labelsVersion, l) });
     return { art: pick(loop.art), fx: loop.fx && pick(loop.fx) };
   };
   const walk = (parent: string | undefined, level: number) => {

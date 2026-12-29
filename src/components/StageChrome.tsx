@@ -247,7 +247,7 @@ function OptionsBar() {
   } else if (tool === "picker") {
     body = (
       <span className="text-small text-muted">
-        {pickMode === "stamp" ? "Click a star in the art to use its shape, V when done" : "Click a pixel to use its colour"}
+        {pickMode === "stamp" ? "Click a small shape in the art to use it, V when done" : <>Click a pixel to use its colour, <Kbd>Alt</Kbd> takes it with the effects on it</>}
       </span>
     );
   } else if (hasZones) {
