@@ -111,6 +111,9 @@ reach older Aseprite files, projects or autosaves on its own:
   extension again: say so in the PR.
 - The built extension is one Lua file, `plugin.lua`, with the others in it as text
   (`packedFiles` in `scripts/build-extension.mjs`). Load them with `M.load`, never `dofile`.
+- The desktop app replaces an older installed copy with the one it ships (`desktop/extension.mjs`). It
+  recognizes it by `name`, `publisher` and `version` in `package.json` and the `appUrl` in `plugin.lua`,
+  and writes `plugin.lua`, `LICENSE` and `package.json`: don't rename those, and add a new file there too.
 - Source layers stay untouched on export, and the relay must never be able to read the art.
 - `npm test` runs the extension's Lua in headless Aseprite when it's installed
   (`scripts/find-aseprite.ts` has the paths it looks in) and skips those checks otherwise: say so in

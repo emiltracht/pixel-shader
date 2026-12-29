@@ -23,7 +23,7 @@ import { AsepriteLink, AsepriteWaiting } from "./components/AsepriteLink";
 import { DesktopUpdate } from "./components/DesktopUpdate";
 import { togglePanels } from "./components/StageChrome";
 import { TimelinePanel } from "./components/TimelinePanel";
-import { exportToAseprite, startBridge, useBridge } from "./bridge/session";
+import { exportToAseprite, getExtension, startBridge, useBridge, watchExtension } from "./bridge/session";
 import { addLayerFiles } from "./components/LayersPanel";
 import { isAse, parseAse } from "./ase";
 import { aseToDoc } from "./bridge/convert";
@@ -342,6 +342,8 @@ export function App() {
 
   useHotkeys(fileInput);
 
+  useEffect(() => watchExtension(), []);
+
   // The desktop app's menu bar: kept in step with this window, and its items run here.
   useEffect(() => {
     const desktop = window.pixelShaderDesktop;
@@ -555,18 +557,12 @@ function useTitlebarInset() {
   return inset;
 }
 
-/** Downloads the Aseprite extension, for animating straight from Aseprite. */
+/** Gets the Aseprite extension, for animating straight from Aseprite. */
 function ExtensionButton() {
   return (
     <IconButton
-      label="Download the Aseprite extension"
-      onClick={() => {
-        const a = document.createElement("a");
-        a.href = "/pixel-shader.aseprite-extension";
-        a.download = "pixel-shader.aseprite-extension";
-        a.click();
-        count("extension");
-      }}
+      label={`${window.pixelShaderDesktop ? "Install" : "Download"} the Aseprite extension`}
+      onClick={getExtension}
     >
       <DownloadIcon />
     </IconButton>

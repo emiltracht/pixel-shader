@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createCipheriv, randomBytes } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join as path } from "node:path";
@@ -13,6 +13,7 @@ import { lauxlib, lua, lualib, to_luastring } from "fengari";
 import JSZip from "jszip"; // the root package's
 import WebSocket from "ws";
 import { replaceAppImage } from "./appimage.mjs";
+import { asepriteFolder, installedExtension, keepSetting, shippedExtension, updateExtension } from "./extension.mjs";
 import { recentFiles } from "./recent.mjs";
 import { offerOnMac, PATCH_WAIT } from "./updates.mjs";
 import { PORT, startRelay } from "./relay.mjs";
@@ -242,6 +243,86 @@ test("the extension (link.lua): two sessions under one token seal their handoffs
     .map(([, text]) => Buffer.from(JSON.parse(text).sealed, "base64url").subarray(0, 12).toString("hex"));
   assert.equal(nonces.length, 2);
   assert.notEqual(nonces[0], nonces[1]);
+});
+
+test("the Aseprite extension: only an older published copy is replaced, whole", () => {
+  const lua = (version, app = "https://pixel-shader.com") => `-- Pixel Shader ${version}\nappUrl = "${app}"\n`;
+  const pkg = (version, more) => JSON.stringify({ name: "pixel-shader", publisher: "emilpixels", version, ...more });
+  const shippedFile = path(tmp, "extension.json");
+  const ship = (version) => (writeFileSync(shippedFile, JSON.stringify({ version, files: { "plugin.lua": lua(version), "package.json": pkg(version), LICENSE: "MIT" } })), shippedExtension(shippedFile));
+  const shipped = ship("0.10.0");
+  let n = 0;
+  /** An Aseprite folder with these files as its extension. */
+  const folder = (files) => {
+    const base = path(tmp, `aseprite-${n++}`), dir = path(base, "extensions/pixel-shader");
+    mkdirSync(dir, { recursive: true });
+    for (const [f, text] of Object.entries(files)) writeFileSync(path(dir, f), text);
+    return { base, dir, read: (f) => readFileSync(path(dir, f), "utf8") };
+  };
+  // As up to 0.9.8 (the address in config.lua), with what Aseprite keeps next to it.
+  const old = folder({ "plugin.lua": "old", "config.lua": lua("0.9.8"), "engine.lua": "old engine", "package.json": pkg("0.9.8"), "__pref.lua": "mine", "__info.json": "{}" });
+  assert.deepEqual(installedExtension(old.base, shipped), { dir: old.dir, version: "0.9.8", ours: true, old: true });
+  assert.equal(updateExtension(old.base, shipped), "updated");
+  assert.deepEqual(readdirSync(old.dir).sort(), ["LICENSE", "__info.json", "__pref.lua", "config.lua", "engine.lua", "package.json", "plugin.lua"]);
+  assert.equal(old.read("plugin.lua"), lua("0.10.0"));
+  assert.equal(JSON.parse(old.read("package.json")).version, "0.10.0");
+  assert.equal(old.read("__pref.lua") + old.read("engine.lua"), "mineold engine");
+  assert.equal(updateExtension(old.base, shipped), "current");
+  assert.equal(updateExtension(old.base, ship("0.9.10")), "current", "it went back a version");
+  // Stopped after plugin.lua: done again.
+  const half = folder({ "plugin.lua": lua("0.10.0"), "package.json": pkg("0.9.9") });
+  assert.equal(updateExtension(half.base, shipped), "updated");
+  assert.equal(JSON.parse(half.read("package.json")).version, "0.10.0");
+  // Not there, someone else's, from the repository, another build, damaged.
+  assert.equal(updateExtension(path(tmp, "no-aseprite"), shipped), "none");
+  assert.ok(!existsSync(path(tmp, "no-aseprite")));
+  for (const [what, files] of Object.entries({
+    publisher: { "plugin.lua": lua("0.9.9"), "package.json": pkg("0.9.9", { publisher: "someone" }) },
+    name: { "plugin.lua": lua("0.9.9"), "package.json": pkg("0.9.9", { name: "other" }) },
+    repository: { "plugin.lua": "M.load", "config.lua": lua("dev", "http://localhost:5173"), "package.json": pkg("0.9.9") },
+    "no address": { "plugin.lua": "?", "package.json": pkg("0.9.9") },
+    version: { "plugin.lua": lua("0.9.9"), "package.json": pkg("0.9") },
+    damaged: { "plugin.lua": lua("0.9.9"), "package.json": "{" },
+  })) {
+    const f = folder(files);
+    assert.equal(updateExtension(f.base, shipped), "none", what);
+    assert.equal(f.read("plugin.lua"), files["plugin.lua"], what);
+  }
+  if (process.platform !== "win32") {
+    // Linked from elsewhere: the folder, or a file in it.
+    const real = folder({ "plugin.lua": lua("0.9.9"), "package.json": pkg("0.9.9") });
+    const linked = path(tmp, "aseprite-linked");
+    mkdirSync(path(linked, "extensions"), { recursive: true });
+    symlinkSync(real.dir, path(linked, "extensions/pixel-shader"));
+    const file = folder({ "package.json": pkg("0.9.9") });
+    symlinkSync(path(real.dir, "plugin.lua"), path(file.dir, "plugin.lua"));
+    for (const base of [linked, file.base]) assert.equal(updateExtension(base, shipped), "none");
+    assert.equal(real.read("plugin.lua"), lua("0.9.9"));
+    // A folder it can't write to: it says so, and the old copy is whole.
+    if (process.getuid() !== 0) {
+      chmodSync(real.dir, 0o555);
+      assert.throws(() => updateExtension(real.base, shipped));
+      chmodSync(real.dir, 0o755);
+      assert.equal(real.read("plugin.lua") + real.read("package.json"), lua("0.9.9") + pkg("0.9.9"));
+    }
+  }
+  // Another app is writing it: left alone. One a crash left: over.
+  const busy = folder({ "plugin.lua": lua("0.9.9"), "package.json": pkg("0.9.9"), "pixel-shader.lock": "", "plugin.lua.pixel-shader-new": "half" });
+  assert.throws(() => updateExtension(busy.base, shipped), { code: "EEXIST" });
+  assert.equal(busy.read("plugin.lua.pixel-shader-new") + busy.read("plugin.lua"), "half" + lua("0.9.9"));
+  const past = new Date(Date.now() - 120_000);
+  utimesSync(path(busy.dir, "pixel-shader.lock"), past, past);
+  assert.equal(updateExtension(busy.base, shipped), "updated");
+  assert.deepEqual(readdirSync(busy.dir).sort(), ["LICENSE", "package.json", "plugin.lua"]);
+  writeFileSync(shippedFile, JSON.stringify({ version: "0.10.0", files: { "plugin.lua": "x" } }));
+  assert.throws(() => shippedExtension(shippedFile), /damaged/);
+  assert.equal(asepriteFolder("/a", "linux"), path("/a", "aseprite"));
+  assert.equal(asepriteFolder("/a", "darwin"), path("/a", "Aseprite"));
+  // Asked once: the answer lasts.
+  const setting = path(tmp, "keep.json");
+  assert.equal(keepSetting(setting).get(), null);
+  keepSetting(setting).set(false);
+  assert.equal(keepSetting(setting).get(), false);
 });
 
 test("a taken port is reported", async () => {

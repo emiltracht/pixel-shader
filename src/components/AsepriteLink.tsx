@@ -1,4 +1,4 @@
-import { downloadExtension, exportToAseprite, useBridge } from "../bridge/session";
+import { getExtension, exportToAseprite, useBridge } from "../bridge/session";
 import { useStore } from "../store";
 import { Button, Tip, cn } from "../ui/primitives";
 
@@ -35,10 +35,10 @@ export function AsepriteLink() {
       </button>
     </Tip>
     {b.outdated && (
-      <Tip label={`Your extension is ${b.outdated}; the new one is ${__EXTENSION_VERSION__}. Download it and double-click it: Aseprite installs it over the old one. Then run Pixel Shader in Browser or App.`} side="bottom">
+      <Tip label={`Your extension is ${b.outdated}; the new one is ${__EXTENSION_VERSION__}.${window.pixelShaderDesktop ? "" : " Download it and double-click it: Aseprite installs it over the old one. Then run Pixel Shader in Browser or App."}`} side="bottom">
         <button
           type="button"
-          onClick={downloadExtension}
+          onClick={getExtension}
           className="inline-flex h-8 shrink-0 items-center gap-1.5 border border-warn/60 px-2 text-mini text-warn transition-colors hover:border-warn"
         >
           Update extension

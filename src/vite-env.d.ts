@@ -13,6 +13,9 @@ interface ImportMetaEnv {
 /** A newer desktop app: downloaded and ready, or (macOS) to download from its release page. */
 type DesktopUpdateState = { version: string; ready: true } | { version: string; download: true };
 
+/** The Aseprite extension: the version this app ships, the one installed that it can update (null: none), and whether it keeps it up to date. */
+type ExtensionState = { shipped: string; installed: string | null; keep: boolean };
+
 /** A file the desktop app read from disk for the editor. */
 type OpenedFile = { name: string; bytes: Uint8Array<ArrayBuffer> };
 
@@ -51,6 +54,14 @@ interface Window {
      * `shared`: tabs another window has open too (it restored the same autosave), which stay. Returns an unregister.
      */
     onClose(handler: (shared: string[]) => Promise<boolean>): () => void;
+    /** Null when this app doesn't look after the extension (a dev run). */
+    extension(): Promise<ExtensionState | null>;
+    /** Whether the app keeps the extension in Aseprite up to date. */
+    keepExtension(keep: boolean): Promise<ExtensionState | null>;
+    /** Updates it now, or has Aseprite install it ("opened"). "current": the one there is new enough already. */
+    updateExtension(): Promise<"updated" | "current" | "opened" | "failed">;
+    /** The app updated the extension by itself, or couldn't. Returns an unsubscribe. */
+    onExtension(callback: (what: "updated" | "failed") => void): () => void;
     /** Asks whether to save a tab before it closes (Save, Cancel, Don't Save). */
     askSave(name: string, aseprite: boolean): Promise<"save" | "cancel" | "discard">;
     /** Writes a project file: to `path` (one this app saved to before), or where the person picks. Its path, or null if they cancelled. */
