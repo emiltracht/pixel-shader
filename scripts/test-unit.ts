@@ -1,6 +1,6 @@
 import { pathToFileURL } from "node:url";
 import { groupedChecks } from "./test-checks";
-import { BEHAVIOURS } from "../src/engine/behaviours";
+import { BEHAVIOURS, defaultParams } from "../src/engine/behaviours";
 import { compileLit } from "../src/engine/light";
 import { cycles, pack } from "../src/engine/util";
 import { LOW, guessBits, modelInput, patchesOf, scaleOf, selectionOf } from "../src/aiSegment";
@@ -10,6 +10,7 @@ import { rle, unrle } from "../src/persist";
 import { LOCAL_PORTS, tailnetSlots } from "./dev-slots.mjs";
 import { PICTURE_HEIGHT, exact, pictureOf, snapAngle, turned, type Picture, type Values } from "../src/pictures";
 import { optionIcon } from "../src/ui/optionIcons";
+import type { Doc } from "../src/store";
 export async function run() {
   const { check, report, result } = groupedChecks();
   // The shortcuts and node settings normally read browser storage when imported.
@@ -350,6 +351,41 @@ export async function run() {
     check(input.w === 48 * k && input.h === 64 * k && rgb(0, 0) === "200,100,50" && rgb(k - 1, k - 1) === "200,100,50" && rgb(40 * k, 0) === "128,128,128",
       "object finder: art is scaled by whole pixels and transparency is grey");
     report("object finder: the model's guesses become whole-pixel selections");
+  }
+
+  {
+    // Workers that never answer a compile and draw nothing but 1s, so frames that weren't copied show. (Node has none of its own.)
+    class FakeWorker {
+      onmessage?: (e: { data: unknown }) => void;
+      postMessage(m: { type: string; job: number; size: number }) {
+        if (m.type === "frame") queueMicrotask(() => this.onmessage?.({ data: { job: m.job, pixels: new Uint32Array(m.size).fill(1) } }));
+      }
+      terminate() {}
+    }
+    globalThis.Worker = FakeWorker as unknown as typeof Worker;
+    const { previewFrame, renderAllFrames, renderFramesWithProgress, startCompileWorker, startRenderPool } = await import("../src/runtime");
+    startCompileWorker();
+    startRenderPool();
+    const w = 8, h = 8, n = 4, size = w * h;
+    const zone = { id: 1, name: "bob", behaviour: "bob", visible: true, seed: 4, color: "#ffffff", params: { ...defaultParams("bob"), strength: 3 } };
+    const doc = {
+      image: { w, h, data: Uint32Array.from({ length: size }, (_, i) => pack(i * 3, 90, 200 - i, 255)) },
+      labels: new Uint8Array(size).fill(1), fx: {}, pieces: new Uint8Array(size), zones: [zone],
+      layers: [{ id: "a", name: "a", visible: true }], activeLayer: "a", others: {}, settings: { loopSeconds: 1, fps: n },
+    } as unknown as Doc;
+    const play = (d: Doc) => { for (let f = 0; f < n; f++) previewFrame(d, 1, f, n, new Uint32Array(size)); };
+    const save = (d: Doc) => renderFramesWithProgress(d, 1, () => {});
+    const same = (a: Uint32Array[], b: Uint32Array[]) => a.length === b.length && a.every((f, i) => f.join() === b[i].join());
+    const anew = (a: Uint32Array[]) => a.length === n && a.every((f) => f.every((c) => c === 1));
+    play(doc);
+    check(anew(await save(doc)), "frames shown while a zone was still compiling aren't exported");
+    play(doc);
+    const first = await save(doc), want = renderAllFrames(doc, 1);
+    check(same(first, want) && !same(want, want.map(() => want[0])), "a loop the stage has drawn is exported as it is");
+    for (const f of first) f.fill(0);
+    check(same(await save(doc), want), "what an exporter does to its frames leaves the stage's alone");
+    check(anew(await save({ ...doc, zones: [{ ...zone, params: { ...zone.params, strength: 1 } }] } as Doc)), "a changed setting is drawn anew");
+    report("exports reuse the stage's loop only when it's whole and up to date");
   }
   return result();
 }

@@ -1049,6 +1049,13 @@ export async function renderFramesWithProgress(doc: Doc, labelsVersion: number, 
   const n = frameCount(doc.settings);
   const snap = pool.length ? snapshotOf(doc, labelsVersion, { sync: true }) : null;
   if (snap) {
+    // The stage has often drawn this very loop already: then it's copied (the cache keeps its own).
+    // Looked up after the snapshot, which compiles what's out of date: frames drawn before that no longer match.
+    const { frames: ready } = entryFor(doc, labelsVersion, n, img.w * img.h, {});
+    if (ready.size === n) {
+      onFrame(n, n);
+      return Array.from({ length: n }, (_, f) => ready.get(f)!.slice());
+    }
     // Spread over the render workers; any they couldn't draw is drawn here.
     const got: (Uint32Array | undefined)[] = new Array(n);
     let count = 0, over = false;
