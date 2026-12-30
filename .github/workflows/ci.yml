@@ -103,10 +103,12 @@ jobs:
           cache-dependency-path: |
             package-lock.json
             desktop/package-lock.json
-      # The desktop build uses the root's node_modules (Vite, esbuild, jszip).
-      - run: npm ci
-      - run: npm ci
-        working-directory: desktop
+      # The desktop build uses the root's node_modules (Vite, esbuild, jszip) too.
+      - name: npm ci, here and in desktop/
+        run: |
+          npm ci & root=$!
+          npm ci --prefix desktop
+          wait $root
         env:
           # The object finder's runtime runs on the processor: no CUDA libraries (hundreds of MB).
           ONNXRUNTIME_NODE_INSTALL: skip
@@ -135,17 +137,18 @@ jobs:
       # No core dumps: the runner hands them to systemd-coredump, which keeps a crashed renderer alive
       # for many seconds while it writes one, so the page e2e crashes on purpose wouldn't count as gone.
       # Its parts run side by side. They all need the relay's port, so each gets a network of its own
-      # with nothing but localhost in it (and a display, for its clipboard).
+      # with nothing but localhost in it (and a display, for its clipboard). Their profiles are in
+      # memory (TMPDIR): on the disk, their saves wait for all that npm and the build just wrote.
       - name: The app from start to finish
         working-directory: desktop
         run: |
-          parts=(link closing updates busy tabs)
+          parts=(link closing updates windows busy tabs)
           pids=()
           for i in "${!parts[@]}"; do
             sudo unshare --net bash -c '
               ip link set lo up
               ulimit -c 0
-              exec setpriv --reuid="$1" --regid="$2" --init-groups env HOME="$3" PATH="$4" PART="$5" xvfb-run --server-num="$6" npm run e2e
+              exec setpriv --reuid="$1" --regid="$2" --init-groups env TMPDIR=/dev/shm HOME="$3" PATH="$4" PART="$5" xvfb-run --server-num="$6" npm run e2e
             ' part "$(id -u)" "$(id -g)" "$HOME" "$PATH" "${parts[$i]}" "$((101 + i))" > "$RUNNER_TEMP/${parts[$i]}.log" 2>&1 &
             pids+=($!)
           done

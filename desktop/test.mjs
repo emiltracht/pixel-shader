@@ -13,6 +13,7 @@ import { lauxlib, lua, lualib, to_luastring } from "fengari";
 import JSZip from "jszip"; // the root package's
 import WebSocket from "ws";
 import { replaceAppImage } from "./appimage.mjs";
+import { buildExtension } from "../scripts/build-extension.mjs";
 import { asepriteFolder, installedExtension, keepSetting, shippedExtension, updateExtension } from "./extension.mjs";
 import { recentFiles } from "./recent.mjs";
 import { offerOnMac, PATCH_WAIT } from "./updates.mjs";
@@ -337,7 +338,7 @@ test("the extension looks for the app's relay where it listens", async () => {
   const tmp = mkdtempSync(path(tmpdir(), "ps-ext-"));
   try {
     const out = path(tmp, "x.aseprite-extension");
-    execFileSync(process.execPath, [path(root, "scripts/build-extension.mjs"), out], { cwd: root, stdio: "ignore" });
+    await buildExtension(out, {}, { engine: "-- not compiled: only the config is read here" });
     const built = await (await JSZip.loadAsync(readFileSync(out))).file("plugin.lua").async("string");
     assert.ok(built.includes(want), "the config.lua in the built extension");
   } finally {

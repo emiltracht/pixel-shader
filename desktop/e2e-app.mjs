@@ -16,11 +16,13 @@
 // gave last (the button's index; after "answer hold", or with E2E_ANSWER=hold, it stays up until the next one or its window closes), and a Save dialog the path "save-to <path>" gave;
 // "quit" quits, as ⌘Q does;
 // "window <link>" opens another editor window, with that session or none (the app itself keeps to one);
+// "save <devtools target id>" saves that page's edits now, not once autosave gets to it, and prints "saved";
 // "answer-within <ms>": how long main.mjs waits for a window to save before an update, instead of 10 s;
 // "stale <devtools target id>" hands main.mjs a reply from that page to an
 // earlier Restart to update, as one that answers late would.
-import { app, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, nativeImage, shell, webContents } from "electron";
+import { app, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, nativeImage, shell, utilityProcess, webContents } from "electron";
 import updater from "electron-updater";
+import { EventEmitter } from "node:events";
 import { writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -30,6 +32,10 @@ import { aseprite, openEditor, pasteAsLayer, setUpdate } from "./main.mjs";
 // Never the person's own Aseprite: a folder of e2e.mjs's.
 aseprite.folder = join(process.env.XDG_CONFIG_HOME, "aseprite");
 
+// The object finder's model never answers. Nothing here checks it, and loading it again for every
+// window took half of the processor time.
+utilityProcess.fork = () => Object.assign(new EventEmitter(), { postMessage() {}, kill() {} });
+
 app.on("session-created", (s) =>
   s.webRequest.onBeforeRequest((d, done) => {
     console.log(`request ${d.resourceType} ${d.url}`);
@@ -38,7 +44,7 @@ app.on("session-created", (s) =>
 
 /** The ids of the last two flushes pages answered (main.mjs): the earlier one is a past attempt's once the next has started. */
 let answered = [0, 0];
-ipcMain.on("flushed", (_e, id) => id !== answered[1] && (answered = [answered[1], id]));
+ipcMain.on("flushed", (_e, id) => id > 0 && id !== answered[1] && (answered = [answered[1], id]));
 
 const { quitAndInstall } = updater.autoUpdater;
 let installFails = false;
@@ -87,6 +93,11 @@ createInterface({ input: process.stdin }).on("line", async (line) => {
   if (what === "window") return void openEditor(target || null);
   if (what === "quit") return app.quit();
   const contents = webContents.fromDevToolsTargetId(target);
+  if (what === "save") {
+    const saved = (e, id) => e.sender === contents && id === -1 && (ipcMain.off("flushed", saved), console.log("saved"));
+    ipcMain.on("flushed", saved);
+    return contents.send("flush", -1);
+  }
   if (what === "crash") {
     contents.once("render-process-gone", () => console.log("crashed"));
     return contents.forcefullyCrashRenderer();
