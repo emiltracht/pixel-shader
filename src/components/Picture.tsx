@@ -7,7 +7,7 @@ import { useStore } from "../store";
 const H = PICTURE_HEIGHT;
 const GRID = "#151c1b", GUIDE = "#56665f", HANDLE = "#e6e9e8";
 /** How close to the handle a press takes hold of it as it is, instead of moving it there. */
-const GRAB = 24;
+const GRAB = 14;
 let drags = 0;
 
 /**
@@ -101,7 +101,8 @@ export function ZonePicture({ zone, now, def, picture, width }: { zone: Zone; no
   };
   const draw = () => {
     const l = live.current, to = at.current.picture.zoom(at.current.v);
-    if (!l.c || Math.abs(to - l.c) < 0.02 || matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    // Dragged, it's there at once: easing would leave the handle behind the pointer.
+    if (!l.c || l.drag || Math.abs(to - l.c) < 0.02 || matchMedia("(prefers-reduced-motion: reduce)").matches) {
       l.c = to;
       paint();
     } else {
