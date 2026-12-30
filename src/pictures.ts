@@ -8,7 +8,9 @@ import type { BehaviourDef, ParamDef } from "./engine/behaviours";
  *
  * How far it's zoomed depends on the values alone, never on how they were
  * reached: dragging out and back goes through the same pictures. `hold` is
- * where the pointer holds the values, and `move` is its exact inverse.
+ * where the pointer holds the values, and `move` is its exact inverse. The
+ * handle is drawn (`mark`) in that same place, or on the art pixel nearest to
+ * it, so it stays under the pointer.
  */
 
 export type Values = Record<string, number>;
@@ -130,25 +132,29 @@ interface Ctx {
   def: (id: string) => ParamDef;
 }
 
-/** A wave as a line of pixels: its crest sets the height and the length. Upright, it runs down the picture. */
+/**
+ * A wave as a line of pixels: its crest sets the height and the length. Upright, it runs down the picture.
+ * The zoom fits the length; the height has a scale of its own, or a long wave would leave no room to drag it.
+ */
 function wave({ W, def }: Ctx, upright: boolean, pin: number): Picture {
   const A = def("strength"), L = def("waveLength");
   const run = upright ? H : W, start = upright ? 20 : 42, mid = upright ? W / 2 : H / 2;
-  const zL = zoomFor(L.min, L.max, run - start - 23), zA = zoomFor(Math.max(0.5, A.min), A.max, upright ? W / 2 - 40 : 58);
+  const zL = zoomFor(L.min, L.max, run - start - 23), zA = zoomFor(Math.max(0.5, A.min), A.max, upright ? W / 2 - 40 : 58, upright ? 20 : 12);
   const fL = (v: number) => v * zL(v), fA = (v: number) => v * zA(v);
   // (Along the wave, off its middle) to a place on screen.
   const at = (s: number, a: number): Spot => (upright ? [mid + a, s] : [s, mid - a]);
-  const held = (px: number) => (pin === 0 ? 1 : pin === 1 ? Math.min(1, Math.max(0, px) / (run * 0.4)) : Math.sin((Math.PI * Math.min(run, Math.max(0, px))) / run));
-  const off = (v: Values, i: number, c: number) => near(v.strength * held(start + (i + 0.5) * c) * Math.cos((2 * Math.PI * i) / v.waveLength));
+  // Held at an end, it's at its full height by the first crest the handle can be on, and up to the last.
+  const rise = Math.min(run * 0.4, start + fL(L.min));
+  const held = (px: number) => Math.max(0, Math.min(1, pin ? px / rise : 1, pin === 2 ? (run - px) / 20 : 1));
+  const off = (v: Values, i: number, c: number) => near((fA(v.strength) / c) * held(start + i * c) * Math.cos((2 * Math.PI * i) / v.waveLength));
+  const hold = (v: Values) => at(start + fL(v.waveLength), fA(v.strength));
   return {
-    params: ["strength", "waveLength"], axes: true, true: true,
-    zoom: (v) => Math.min(zL(v.waveLength), zA(v.strength)),
-    origin: () => at(start, 0),
-    hold: (v) => at(start + fL(v.waveLength), fA(v.strength)),
-    mark: (v, c) => {
-      const a = off(v, v.waveLength, c);
-      return at(start + (v.waveLength + 0.5) * c, upright ? (a + 0.5) * c : (a - 0.5) * c);
-    },
+    params: ["strength", "waveLength"], axes: true,
+    zoom: (v) => zL(v.waveLength),
+    // The middle of a pixel, so the crest's own is right on the handle.
+    origin: (c) => [at(start, 0)[0] - c / 2, at(start, 0)[1] - c / 2],
+    hold,
+    mark: (v, c) => at(start + v.waveLength * c, fA(v.strength)),
     move: (_, x, y) => {
       const s = (upright ? y : x) - start, a = upright ? x - mid : mid - y;
       return { strength: fit(A, solve(fA, A.min, A.max, a)), waveLength: fit(L, solve(fL, L.min, L.max, s)) };
@@ -158,9 +164,9 @@ function wave({ W, def }: Ctx, upright: boolean, pin: number): Picture {
       return { strength: fit(A, v.strength + a * A.step), waveLength: fit(L, v.waveLength + l * L.step) };
     },
     draw: (v, c, pen) => {
-      for (let i = 0; i < run; i += 8) upright ? pen.rect(mid + c / 2, i, 1, 3, "#36433f") : pen.rect(i, mid + c / 2, 3, 1, "#36433f");
-      const thick = Math.max(1, Math.round(3 / c));
-      for (let i = -Math.ceil(start / c); start + i * c < run; i++) {
+      for (let i = 0; i < run; i += 8) upright ? pen.rect(mid, i, 1, 3, "#36433f") : pen.rect(i, mid, 3, 1, "#36433f");
+      const thick = Math.max(1, Math.round(3 / c)), half = (thick - 1) / 2;
+      for (let i = -Math.ceil(start / c); start + (i - 0.5) * c < run; i++) {
         const a = off(v, i, c);
         let lo = a, hi = a;
         // A steep step fills the gap between two columns, half from each side.
@@ -169,8 +175,8 @@ function wave({ W, def }: Ctx, upright: boolean, pin: number): Picture {
           if (n < a) lo = Math.min(lo, Math.ceil(m));
           if (n > a) hi = Math.max(hi, Math.floor(m));
         }
-        if (upright) pen.cell(lo, i, MINT, hi - lo + thick, 1);
-        else pen.cell(i, -hi, MINT, 1, hi - lo + thick);
+        if (upright) pen.cell(lo - half, i, MINT, hi - lo + thick, 1);
+        else pen.cell(i, -hi - half, MINT, 1, hi - lo + thick);
       }
       const post = (s: number) => (upright ? pen.rect(mid - 21, s, 42, 5, WHITE) : pen.rect(s, mid - 20, 5, 42, WHITE));
       if (pin) post(0);
@@ -179,27 +185,36 @@ function wave({ W, def }: Ctx, upright: boolean, pin: number): Picture {
   };
 }
 
-/** A row of letters, each rising a little after the one before; hopping, only the height is set here. */
+/**
+ * A row of letters, each rising a little after the one before; hopping, only the height is set here.
+ * As with a wave, the zoom fits the length, and how far they rise has the room that's left.
+ */
 function letters({ W, get, def }: Ctx, hop: boolean): Picture {
   const A = def("strength"), S = def("spread");
   // A letter is 3 pixels wide and 5 high, with one between.
   const TALL = 5, STEP = 4, start = 30, floor = 118;
-  const zL = zoomFor(STEP / S.max, STEP / S.min, W - start - 36), zA = zoomFor(TALL + A.min, TALL + A.max, 92);
-  const fL = (v: number) => v * zL(v), fA = (v: number) => v * zA(v);
+  const zL = zoomFor(STEP / S.max, STEP / S.min, W - start - 36);
+  /** From the first letter's middle to the next crest's. */
+  const fL = (v: number) => (v + 1.5) * zL(v);
   const long = (v: Values) => STEP / (hop ? get("spread") : v.spread);
-  const zoom = (v: Values) => (hop ? Math.min(6, zA(TALL + v.strength)) : Math.min(zL(long(v)), zA(TALL + v.strength)));
-  const top = hop ? Math.floor((W - 60) / 2 / 6 / STEP) : 0;
-  const rise = (v: Values, k: number) => near(v.strength * (hop ? Math.max(0, 1 - Math.abs(k - top) / (1 + get("spread") * 6)) : 0.5 + 0.5 * Math.cos((2 * Math.PI * k * STEP) / long(v))));
-  const crest = (v: Values) => (hop ? top : Math.round(long(v) / STEP));
+  const zoom = (v: Values) => (hop ? 6 : zL(long(v)));
+  const fA = (v: number, c: number) => 6 + ((92 - TALL * c - 6) * (v - A.min)) / (A.max - A.min);
+  const top = Math.floor((W - 60) / 2 / 6 / STEP);
+  /** Letters from one crest to the next; they stand a bit further apart where that puts one right on it. */
+  const count = (v: Values) => Math.max(1, Math.floor(long(v) / STEP + 1e-6));
+  const left = (v: Values, k: number) => (hop ? k * STEP : near((k * long(v)) / count(v)));
+  const rise = (v: Values, k: number, c: number) => near((fA(v.strength, c) / c) * (hop ? Math.max(0, 1 - Math.abs(k - top) / (1 + get("spread") * 6)) : 0.5 + 0.5 * Math.cos((2 * Math.PI * k) / count(v))));
+  const mark = (v: Values, c: number): Spot => [start + ((hop ? top * STEP : long(v)) + 1.5) * c, floor - TALL * c - fA(v.strength, c)];
   return {
-    params: hop ? ["strength"] : ["strength", "spread"], axes: !hop, true: true,
+    params: hop ? ["strength"] : ["strength", "spread"], axes: !hop,
     zoom,
     origin: () => [start, floor],
-    hold: (v) => [hop ? start + (top * STEP + 1.5) * 6 : start + fL(long(v)), floor - fA(TALL + v.strength)],
-    mark: (v, c) => [start + (crest(v) * STEP + 1.5) * c, floor - (TALL + rise(v, crest(v))) * c],
-    move: (_, x, y): Values => {
-      const strength = fit(A, solve(fA, TALL + A.min, TALL + A.max, floor - y) - TALL);
-      return hop ? { strength } : { strength, spread: fit(S, STEP / solve(fL, STEP / S.max, STEP / S.min, x - start)) };
+    hold: (v) => mark(v, zoom(v)),
+    mark,
+    move: (v, x, y): Values => {
+      const to: Values = hop ? {} : { spread: fit(S, STEP / solve(fL, STEP / S.max, STEP / S.min, x - start)) };
+      const c = zoom({ ...v, ...to });
+      return { strength: fit(A, solve((n) => fA(n, c), A.min, A.max, floor - TALL * c - y)), ...to };
     },
     key: (v, right, up): Values => {
       if (hop) return { strength: fit(A, v.strength + (up || right) * A.step) };
@@ -207,8 +222,8 @@ function letters({ W, get, def }: Ctx, hop: boolean): Picture {
     },
     draw: (v, c, pen) => {
       pen.rect(0, floor, W, 1, "#36433f");
-      const n = crest(v);
-      for (let k = -Math.ceil(start / c / STEP); start + k * STEP * c < W; k++) pen.cell(k * STEP, -TALL - rise(v, k), k === n || (!hop && k === 0) ? MINT : DEEP, 3, TALL);
+      const n = hop ? top : count(v);
+      for (let k = -Math.ceil(start / c / STEP); start + left(v, k) * c < W; k++) pen.cell(left(v, k), -TALL - rise(v, k, c), k === n || (!hop && k === 0) ? MINT : DEEP, 3, TALL);
     },
   };
 }
@@ -297,18 +312,20 @@ function stamp(pen: Pen, grid: string[], x: number, y: number, color: string) {
 /** Something pushed off its place: how far and which way. */
 function shift({ W, def }: Ctx, grid: string[]): Picture {
   const S = def("strength"), o: Spot = [W / 2, H / 2], c = Math.min(10, Math.floor(56 / S.max));
+  // The middle of its middle pixel.
+  const m: Spot = [o[0] + c / 2, o[1] + c / 2];
   const by = (v: Values): Spot => {
     const q = way(v.direction);
     return [v.strength * q.u, v.strength * q.v];
   };
   return {
-    params: ["strength", "direction"], rays: o, true: true,
+    params: ["strength", "direction"], rays: m, true: true,
     zoom: () => c,
     origin: () => o,
-    hold: (v) => [o[0] + by(v)[0] * c, o[1] + by(v)[1] * c],
+    hold: (v) => [m[0] + by(v)[0] * c, m[1] + by(v)[1] * c],
     mark: (v, z) => [o[0] + (near(by(v)[0]) + 0.5) * z, o[1] + (near(by(v)[1]) + 0.5) * z],
     move: (v, x, y, snap) => {
-      const dx = x - o[0], dy = y - o[1], direction = aimed(v.direction, dx, dy, snap), q = way(direction);
+      const dx = x - m[0], dy = y - m[1], direction = aimed(v.direction, dx, dy, snap), q = way(direction);
       return { direction, strength: fit(S, (dx * q.u + dy * q.v) / c) };
     },
     key: (v, right, up, snap) => ({ direction: right ? turned(v.direction, -right, snap) : v.direction, strength: fit(S, v.strength + up * S.step) }),

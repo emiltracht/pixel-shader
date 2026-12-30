@@ -98,7 +98,7 @@ export async function run() {
     };
     const LINES = new Set(["wave", "water", "rain", "wind", "hanging", "grass"]);
     const with_: string[] = [];
-    let outside = "", drift = "", back = "", gap = "", keys = "", states = 0;
+    let outside = "", drift = "", back = "", gap = "", keys = "", loose = "", states = 0;
     for (const def of BEHAVIOURS) for (const W of [300, 268]) {
       const base: Values = Object.fromEntries(def.params.map((p) => [p.id, p.default]));
       // As it comes, and with each choice (and Wave's upright direction) set in turn.
@@ -108,11 +108,25 @@ export async function run() {
         if (!pic) continue;
         if (W === 300 && set === base) with_.push(def.id);
         const [a, b] = pic.params.map((id) => def.params.find((p) => p.id === id)!);
+        // The pictures with a height and a length: wherever the pointer goes between their ends, the handle goes too.
+        if (pic.axes && def.id !== "breathe") {
+          const lo = Object.fromEntries([a, b].map((p) => [p.id, p.min])), hi = Object.fromEntries([a, b].map((p) => [p.id, p.max]));
+          const xs = [lo, hi, { ...lo, [a.id]: a.max }, { ...lo, [b.id]: b.max }].map((v) => pic.hold(v)), ends = (k: 0 | 1) => xs.map((p) => p[k]).sort((m, n) => m - n);
+          const [l, , , r] = ends(0), t = ends(1)[1], u = ends(1)[2];
+          for (let i = 0; i <= 20; i++) for (let j = 0; j <= 20; j++) {
+            const x = l + ((r - l) * i) / 20, y = t + ((u - t) * j) / 20, v = pic.move(base, x, y, false), [mx, my] = pic.mark(v, pic.zoom(v));
+            // (Half the way to the next value, where those are further apart.)
+            const near = [-1, 1].map((k) => pic.hold({ ...v, ...pic.key(v, k, k, false) })).map((p) => Math.hypot(p[0] - mx, p[1] - my));
+            if (Math.hypot(mx - x, my - y) > Math.max(8, ...near)) loose ||= `${def.id} at ${Math.round(x)},${Math.round(y)}: ${JSON.stringify(v)}, ${Math.round(Math.hypot(mx - x, my - y))}px`;
+          }
+        }
         for (const x of across(a)) for (const y of b ? across(b) : [0]) {
           const v: Values = { [a.id]: x, ...(b && { [b.id]: y }) }, at = `${def.id} ${JSON.stringify(v)}`;
           states++;
           const c = pic.zoom(v), [hx, hy] = pic.hold(v);
           for (const [mx, my] of [pic.mark(v, c), [hx, hy]]) if (!(mx >= 4 && my >= 4 && mx <= W - 4 && my <= PICTURE_HEIGHT - 4)) outside ||= at;
+          const [px, py] = pic.mark(v, c);
+          if (Math.hypot(px - hx, py - hy) > c * 0.75) loose ||= `${at}: ${Math.round(Math.hypot(px - hx, py - hy))}px`;
           if (!equal(pic.move(v, hx, hy, false), v)) drift ||= `${at} → ${JSON.stringify(pic.move(v, hx, hy, false))}`;
           // Out in steps, and back: every step shows what it showed on the way out.
           let now = v;
@@ -134,6 +148,7 @@ export async function run() {
       }
     }
     check(!outside, `the handle is always inside the picture (${outside})`);
+    check(!loose, `the handle stays under the pointer (${loose})`);
     check(!drift, `taking hold of the handle changes nothing (${drift})`);
     check(!back, `dragging out and back retraces the same values (${back})`);
     check(!gap, `lines stay in one piece, however steep (${gap})`);
