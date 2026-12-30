@@ -461,6 +461,66 @@ report("art far out on a very wide canvas is kept");
   report("effects that read the layers below export as previewed");
 }
 
+// ---- made in a worker, while the document is edited
+{
+  // The real worker's code, run here: a job reaches it as a copy made when it's sent, and is done when `release` says so.
+  const held: (() => Promise<void>)[] = [];
+  const worker = { onmessage: null as ((e: { data: unknown }) => Promise<void>) | null, postMessage: (_made: unknown) => {} };
+  Object.assign(globalThis, { self: worker });
+  await import("../src/aseWorker");
+  let broken = false;
+  class FakeWorker {
+    onmessage: ((e: { data: unknown }) => void) | null = null;
+    postMessage(job: unknown) {
+      const data = structuredClone(job);
+      held.push(async () => {
+        worker.postMessage = (made) => this.onmessage?.({ data: broken ? null : structuredClone(made) });
+        await worker.onmessage!({ data });
+      });
+    }
+    terminate() {}
+  }
+  const had = globalThis.Worker;
+  globalThis.Worker = FakeWorker as unknown as typeof Worker;
+  const { aseFile, aseResult } = await import("../src/aseExport");
+  const st = useStore.getState;
+  const can = { fxLayers: true, layerMix: true };
+  const text = (made: Uint8Array | ReturnType<typeof docToResult>) =>
+    made instanceof Uint8Array ? Buffer.from(made).toString("base64") : JSON.stringify([made.header, made.blobs.map((b) => Buffer.from(b).toString("base64"))]);
+  const quiet = console.error;
+  for (broken of [false, true]) {
+    if (broken) console.error = () => {};
+    st().replaceDoc(structuredClone(doc));
+    st().selectLayer(doc.layers.find((l) => l.name === "Tree")!.id);
+    const first = st(), tab = first.activeTab;
+    const want = [text(await writeAse(docToAse(first, first.labelsVersion))), text(docToResult(first, first.labelsVersion, new Map(), can))];
+    const made: Promise<Uint8Array | ReturnType<typeof docToResult>>[] = [aseFile(first, first.labelsVersion), aseResult(first, first.labelsVersion, new Map(), can)];
+    // Painted (masks change in place), undone, another layer worked on, and a second export of that.
+    st().beginStroke();
+    st().paint(Array.from({ length: W * 5 }, (_, i) => i + W * 3), 1, true);
+    st().endStroke();
+    st().setParam(1, "strength", 5);
+    st().undo();
+    st().selectLayer(doc.layers.find((l) => l.name === "Sky")!.id);
+    st().addZone("water");
+    st().paint(Array.from({ length: W * 8 }, (_, i) => i), 1, false);
+    st().endStroke();
+    st().setSettings({ loopSeconds: 2 });
+    const second = st();
+    want.push(text(await writeAse(docToAse(second, second.labelsVersion))));
+    made.push(aseFile(second, second.labelsVersion));
+    st().newTab();
+    st().closeTab(tab);
+    check(held.length === 3 && new Set(want).size === 3, `three exports are under way (${held.length})`);
+    for (const release of held.splice(0).reverse()) await release();
+    const got = (await Promise.all(made)).map(text);
+    check(got.every((g, i) => g === want[i]), `${broken ? "on the page, when the worker fails" : "in the worker"}: each export is of the document as it was (${got.map((g, i) => g === want[i])})`);
+  }
+  console.error = quiet;
+  globalThis.Worker = had;
+  report("exports made while the document changes are of the document as it was");
+}
+
 // ---- in Aseprite
 const bin = findAseprite();
 if (!bin) {
