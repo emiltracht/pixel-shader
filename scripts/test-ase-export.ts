@@ -468,7 +468,7 @@ report("art far out on a very wide canvas is kept");
   const worker = { onmessage: null as ((e: { data: unknown }) => Promise<void>) | null, postMessage: (_made: unknown) => {} };
   Object.assign(globalThis, { self: worker });
   await import("../src/aseWorker");
-  let broken = false;
+  let broken: "" | "fails" | "never answers" = "";
   class FakeWorker {
     onmessage: ((e: { data: unknown }) => void) | null = null;
     postMessage(job: unknown) {
@@ -482,13 +482,16 @@ report("art far out on a very wide canvas is kept");
   }
   const had = globalThis.Worker;
   globalThis.Worker = FakeWorker as unknown as typeof Worker;
+  // Minutes are over at once when the worker never answers.
+  const timer = globalThis.setTimeout;
+  globalThis.setTimeout = ((f: () => void, ms = 0) => timer(f, ms > 60_000 && broken === "never answers" ? 0 : ms)) as typeof setTimeout;
   const { aseFile, aseResult } = await import("../src/aseExport");
   const st = useStore.getState;
   const can = { fxLayers: true, layerMix: true };
   const text = (made: Uint8Array | ReturnType<typeof docToResult>) =>
     made instanceof Uint8Array ? Buffer.from(made).toString("base64") : JSON.stringify([made.header, made.blobs.map((b) => Buffer.from(b).toString("base64"))]);
   const quiet = console.error;
-  for (broken of [false, true]) {
+  for (broken of ["", "fails", "never answers"] as const) {
     if (broken) console.error = () => {};
     st().replaceDoc(structuredClone(doc));
     st().selectLayer(doc.layers.find((l) => l.name === "Tree")!.id);
@@ -512,12 +515,30 @@ report("art far out on a very wide canvas is kept");
     st().newTab();
     st().closeTab(tab);
     check(held.length === 3 && new Set(want).size === 3, `three exports are under way (${held.length})`);
-    for (const release of held.splice(0).reverse()) await release();
+    for (const release of held.splice(0).reverse()) if (broken !== "never answers") await release();
     const got = (await Promise.all(made)).map(text);
-    check(got.every((g, i) => g === want[i]), `${broken ? "on the page, when the worker fails" : "in the worker"}: each export is of the document as it was (${got.map((g, i) => g === want[i])})`);
+    check(got.every((g, i) => g === want[i]), `${broken ? `on the page, when the worker ${broken}` : "in the worker"}: each export is of the document as it was (${got.map((g, i) => g === want[i])})`);
   }
+  // The worker fails in the middle of a stroke, after the page drew the zone as other pieces and back: what it compiled then, from what's painted so far, isn't used.
+  broken = "fails";
+  st().replaceDoc(structuredClone(doc));
+  st().selectLayer(doc.layers.find((l) => l.name === "Tree")!.id);
+  const start = st(), { seed } = start.zones[0];
+  const want = [text(await writeAse(docToAse(start, start.labelsVersion))), text(docToResult(start, start.labelsVersion, new Map(), can))];
+  const made = [aseFile(start, start.labelsVersion), aseResult(start, start.labelsVersion, new Map(), can)];
+  st().beginStroke();
+  st().paint(Array.from({ length: W * 5 }, (_, i) => i + W * 3), 1, true);
+  for (const other of [seed + 1, seed]) {
+    st().updateZone(1, { seed: other });
+    renderAllFrames(st(), st().labelsVersion);
+  }
+  for (const release of held.splice(0)) await release();
+  const got = (await Promise.all<Uint8Array | ReturnType<typeof docToResult>>(made)).map(text);
+  check(got.every((g, i) => g === want[i]), `on the page, during a stroke: the export has nothing painted since (${got.map((g, i) => g === want[i])})`);
+  st().endStroke();
   console.error = quiet;
   globalThis.Worker = had;
+  globalThis.setTimeout = timer;
   report("exports made while the document changes are of the document as it was");
 }
 

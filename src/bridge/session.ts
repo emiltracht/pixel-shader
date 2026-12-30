@@ -637,8 +637,11 @@ async function exportSprite(id: string): Promise<boolean> {
   try {
     const at = useSaved.getState().edits[s.activeTab] ?? 0;
     // Aseprite may send another sprite or go while it's being made.
-    const n = saved?.n, link = ws;
+    const n = saved?.n, link = ws, from = cels, taken = channel?.received;
     const { header, blobs } = await aseResult(s, s.labelsVersion, cels, { fxLayers: saved?.fxLayers === true, layerMix: saved?.layerMix === true });
+    // Written over a newer sprite, it would undo what changed there.
+    const coming = channel?.received !== taken && channel?.receiving;
+    if (ws === link && (cels !== from || saved?.newer || coming)) throw new Error("the sprite changed in Aseprite. Export again");
     if (ws !== link || useBridge.getState().status !== "connected") throw new Error("Aseprite disconnected.");
     const done = new Promise<{ ok: boolean; message?: string }>((res) => {
       const mine = (ok: boolean, message?: string) => res({ ok, message });

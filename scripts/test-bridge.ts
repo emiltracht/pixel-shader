@@ -867,6 +867,86 @@ local o = io.open(${JSON.stringify(join(dir, "out.json"))}, "wb"); o:write(json.
     "replayed packet rejected after a reconnect");
   report("Aseprite replies round-trip and reject replay after reconnect");
 }
+
+// ---- the app's side of the link: what a new sprite does to an export that's being made
+{
+  const key = randomBytes(32);
+  let count = 0;
+  const ase = new Channel(key, FROM_ASEPRITE, FROM_APP);
+  /** As the extension seals: its nonces count up. */
+  const seal = (header: Record<string, unknown>, blobs: Uint8Array[]) => {
+    const random = crypto.getRandomValues;
+    crypto.getRandomValues = ((a: Uint8Array) => (new DataView(a.buffer, a.byteOffset).setUint32(0, ++count, true), a)) as typeof random;
+    try { return ase.seal(encodeMessage(header, blobs)); } finally { crypto.getRandomValues = random; }
+  };
+  const got: Record<string, unknown>[] = [];
+  let socket!: FakeSocket;
+  class FakeSocket {
+    static OPEN = 1;
+    readyState = 1;
+    onopen = () => {};
+    onmessage = (_e: { data: unknown }) => {};
+    onclose = (_e: { code: number }) => {};
+    constructor() { socket = this; }
+    send(d: Uint8Array | string) {
+      const whole = typeof d === "string" ? null : ase.open(d);
+      if (whole) got.push(decodeMessage(whole).header);
+    }
+    close() {}
+  }
+  // A worker that fails when told to: the page then makes the export.
+  let release = () => {};
+  class FakeWorker {
+    onmessage = (_e: { data: unknown }) => {};
+    postMessage() { release = () => this.onmessage({ data: null }); }
+    terminate() {}
+  }
+  Object.assign(globalThis, {
+    window: globalThis, addEventListener: () => {}, WebSocket: FakeSocket, Worker: FakeWorker, history: { replaceState: () => {} },
+    location: { protocol: "http:", hostname: "localhost", pathname: "/", search: "", hash: `#aseprite=${"a".repeat(32)}.${key.toString("base64url")}&relay=http://localhost` },
+  });
+  Object.defineProperty(globalThis, "sessionStorage", { configurable: true, value: { getItem: () => null, setItem: () => {}, removeItem: () => {} } });
+  const { exportToAseprite, startBridge, useBridge } = await import("../src/bridge/session");
+  const { useStore } = await import("../src/store");
+  const art = new Uint8Array(new Uint32Array(64).fill(0xff3c8c3c).buffer);
+  const sprite = (n: number) => seal({
+    t: "sprite", name: "link", w: 8, h: 8, n, fxLayers: true, layerMix: true, extension: "9.9.9",
+    layers: [{ uid: "aa", name: "Art", group: false, parent: null, visible: true, blend: 0, opacity: 255, celOpacity: 255, collapsed: false, x: 0, y: 0, w: 8, h: 8, pixels: 0 }],
+  }, [art, new Uint8Array(300_000)]); // (big enough for two packets)
+  const take = (packets: Uint8Array[]) => packets.forEach((p) => socket.onmessage({ data: p.slice().buffer }));
+  startBridge();
+  socket.onopen();
+  socket.onmessage({ data: JSON.stringify({ t: "peers", aseprite: true }) });
+  take(sprite(1));
+  /** An export with `meanwhile` happening while it's made: the sprite its result names, if one was sent, and what the app says. */
+  const during = async (meanwhile: () => void) => {
+    got.length = 0;
+    const exported = exportToAseprite();
+    meanwhile();
+    release();
+    await new Promise((r) => setTimeout(r, 50));
+    const sent = got.find((h) => h.t === "result");
+    if (sent) take(seal({ t: "applied", id: sent.id, ok: true }, []));
+    await exported;
+    return `${sent ? `sent for ${sent.n}` : "not sent"}, ${useStore.getState().toast?.text}`;
+  };
+  const quiet = console.error;
+  console.error = () => {};
+  const changed = "not sent, Couldn't export: the sprite changed in Aseprite. Export again";
+  const alone = await during(() => {});
+  const whole = await during(() => take(sprite(2)));
+  const next = sprite(3);
+  const half = await during(() => take(next.slice(0, 1)));
+  take(next.slice(1));
+  const after = await during(() => {});
+  console.error = quiet;
+  check(alone.startsWith("sent for 1") && after.startsWith("sent for 3"), `an export goes to the sprite it was made from (${alone}; ${after})`);
+  check(whole === changed, `a new sprite came while it was made: ${whole}`);
+  check(half === changed, `a new sprite is on its way: ${half}`);
+  check(!useBridge.getState().busy, "and the next export can start");
+  socket.onclose({ code: 4000 });
+  report("an export isn't written over a sprite that changed meanwhile");
+}
 export const outcome = result();
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   process.stdout.write(outcome.out);
