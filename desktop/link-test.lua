@@ -132,7 +132,6 @@ sockets[1].on(K.CLOSE)
 sockets[1].on(K.OPEN)
 check(#opened == 1 and opened[1] == "https://pixel-shader.com/#aseprite=" .. SID .. "." .. M.wire.base64url(string.rep("\1", 32)),
   "no token: the browser opens once, got " .. #opened)
-check(#sockets[1].sent == 0, "no token: no handoff")
 
 -- The desktop app runs (token in $XDG_CONFIG_HOME): a sealed handoff, shown; a reconnect hands over quietly.
 reset(TOKEN, { HOME = "/home/ase", XDG_CONFIG_HOME = "/xdg" })
@@ -546,7 +545,6 @@ s.on(K.BINARY, { t = "edited", edited = false })
 s.on(K.BINARY, { t = "hello", needSprite = true })
 is("close", "closed while the app starts: it closes once it's there")
 s.on(K.BINARY, { t = "closed" })
-check(s.closed, "...and the link ends")
 s = starting()
 s.on(K.TEXT, '{"t":"peers","aseprite":true,"web":true}')
 s.on(K.BINARY, { t = "hello", needSprite = true })

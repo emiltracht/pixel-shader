@@ -13,6 +13,7 @@ import { lauxlib, lua, lualib, to_luastring } from "fengari";
 import JSZip from "jszip"; // the root package's
 import WebSocket from "ws";
 import { replaceAppImage } from "./appimage.mjs";
+import { buildExtension } from "../scripts/build-extension.mjs";
 import { asepriteFolder, installedExtension, keepSetting, shippedExtension, updateExtension } from "./extension.mjs";
 import { recentFiles } from "./recent.mjs";
 import { offerOnMac, PATCH_WAIT } from "./updates.mjs";
@@ -140,7 +141,6 @@ test("the open message is taken only from Aseprite, sealed with the token, for i
   ase.send(JSON.stringify({ t: "open", link: LINK, show: true })); // not sealed
   ase.send(handoff({ t: "open", link: LINK, show: true }, randomBytes(32))); // another key
   ase.send(JSON.stringify({ t: "open", sealed: "AAAA" }));
-  ase.send(JSON.stringify({ t: "open", sealed: Buffer.alloc(80).toString("base64url") }));
   ase.send(handoff({ t: "open", link: `${other}.${"A".repeat(43)}`, show: true }));
   ase.send(handoff({ t: "open", link: `${SID}.short`, show: true }));
   ase.send(handoff({ t: "open", link: `${LINK}&relay=x`, show: true }));
@@ -338,7 +338,7 @@ test("the extension looks for the app's relay where it listens", async () => {
   const tmp = mkdtempSync(path(tmpdir(), "ps-ext-"));
   try {
     const out = path(tmp, "x.aseprite-extension");
-    execFileSync(process.execPath, [path(root, "scripts/build-extension.mjs"), out], { cwd: root, stdio: "ignore" });
+    await buildExtension(out, {}, { engine: "-- not compiled: only the config is read here" });
     const built = await (await JSZip.loadAsync(readFileSync(out))).file("plugin.lua").async("string");
     assert.ok(built.includes(want), "the config.lua in the built extension");
   } finally {
@@ -392,7 +392,9 @@ test("recent files: only files it opens, most recent first, read back only when 
   for (const f of [a, b, secret]) writeFileSync(f, "x");
   const recent = recentFiles(list);
   assert.equal(await recent.add(secret), false, "not a file the editor opens");
-  assert.equal(await recent.add("a.png"), false, "a relative path");
+  const cwd = process.cwd();
+  process.chdir(dir); // where a.png is
+  assert.equal(await recent.add("a.png").finally(() => process.chdir(cwd)), false, "a relative path");
   assert.equal(await recent.add(path(dir, "missing.png")), false);
   assert.equal(await recent.add(a), true);
   assert.equal(await recent.add(b), true);

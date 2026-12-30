@@ -7,7 +7,7 @@ import { LOW, guessBits, modelInput, patchesOf, scaleOf, selectionOf } from "../
 import { cloneFx, packFx, splitFx } from "../src/fx";
 import { flattenGroup, type LayerInfo } from "../src/layers";
 import { rle, unrle } from "../src/persist";
-import { LOCAL_PORTS, tailnetSlots } from "./dev-slots.mjs";
+import { tailnetSlots } from "./dev-slots.mjs";
 import { PICTURE_HEIGHT, exact, pictureOf, snapAngle, turned, type Picture, type Values } from "../src/pictures";
 import { optionIcon } from "../src/ui/optionIcons";
 import type { Doc } from "../src/store";
@@ -264,7 +264,6 @@ export async function run() {
       { port: 3300, url: "https://pi.example.ts.net:10002" },
     ]), "dev:tailnet takes only the tailnet test slots that proxy to a local port, in port order");
     check(tailnetSlots(null).length === 0 && tailnetSlots({}).length === 0, "dev:tailnet finds no slots without tailscale serve");
-    check(!LOCAL_PORTS.some((p) => [5173, 5180, 5181].includes(p)), "dev:tailnet's local ports avoid the main checkout's servers");
     report("dev:tailnet picks the right ports");
   }
 

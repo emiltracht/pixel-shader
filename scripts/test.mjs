@@ -2,10 +2,10 @@
 // or more cores the engine checks in two halves next to the bridge and the
 // Aseprite export checks, while the stats and unit checks run in this process.
 // The engine compiled for the extension is compared with the web app's
-// alongside (test-native.ts), and its window is used in Aseprite after that.
-// It's compiled once here, for every suite that needs it (ENGINE_LUA).
-// Output stays in suite order.
-//   SHARDS=1 npm test          the engine checks in one process
+// alongside (test-native.ts), and its window is used in Aseprite (test-window.ts),
+// in two halves as well. It's compiled once here,
+// for every suite that needs it (ENGINE_LUA). Output stays in suite order.
+//   SHARDS=1 npm test          one process for each suite
 //   npm test -- --quick        while working: loop length and compile keys on
 //                              half the modes (see test-engine.ts)
 //   npm test -- smoke rain     the per-mode checks for these two only, and no
@@ -42,6 +42,8 @@ console.log(`bundle: ${(performance.now() - bundleStarted).toFixed(1)} ms`);
 
 const requested = Number(process.env.SHARDS);
 const shards = Number.isSafeInteger(requested) && requested > 0 ? requested : availableParallelism() >= 4 ? 2 : 1;
+// Comparing the two engines takes longest: in four where there are cores for it (on four, as in CI, that gains nothing).
+const compared = !(requested > 0) && availableParallelism() >= 8 ? 4 : shards;
 // The engine runs mostly cold code: without the optimising tiers it takes as long and leaves the other cores free.
 const engineFlags = ["--no-opt", "--invocation-count-for-maglev=10000", "--invocation-count-for-maglev-osr=400"];
 const runChild = (label, script, env = {}, flags = [], args = []) => new Promise((done) => {
@@ -66,15 +68,15 @@ const aseExport = runChild("ase export", "test-ase-export");
 // While those run. The rest need it.
 const compiled = await runChild("engine to Lua", "../lua/compile", {}, [], ["src/native/index.ts", `${outdir}/engine.lua`]);
 if (compiled.code === 0) process.env.ENGINE_LUA = `${outdir}/engine.lua`;
-const native = Array.from({ length: shards }, (_, i) => runChild(`extension engine ${i + 1}/${shards}`, "test-native", { SHARDS: String(shards), SHARD: String(i), ...focus }));
+const native = Array.from({ length: compared }, (_, i) => runChild(`extension engine ${i + 1}/${compared}`, "test-native", { SHARDS: String(compared), SHARD: String(i), ...focus }));
 const side = [runChild("bridge", "test-bridge"), aseExport];
+const window = Array.from({ length: shards }, (_, i) => runChild(`extension window ${i + 1}/${shards}`, "test-window", { SHARDS: String(shards), SHARD: String(i), ...(quick || only ? { QUICK: "1" } : {}) }));
 // The bridge and export checks finish first; these then take the core they free.
 await Promise.all(side);
-const window = runChild("extension window", "test-window", quick || only ? { QUICK: "1" } : {});
 const local = [await runLocal("stats", "test-stats"), await runLocal("unit", "test-unit")];
 
 const failed = [];
-for (const pending of [...engine, compiled, ...native, ...side, window, ...local]) {
+for (const pending of [...engine, compiled, ...native, ...side, ...window, ...local]) {
   const { label, code, out, seconds } = await pending;
   console.log(`\n── ${label} (${seconds.toFixed(3)} s) ${"─".repeat(40)}`);
   process.stdout.write(out);

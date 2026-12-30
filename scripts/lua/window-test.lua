@@ -4,7 +4,11 @@ local function check(name, ok, more)
   out:write((ok and "ok  window: " or "FAIL window: ") .. name .. (not ok and more and " (" .. tostring(more) .. ")" or "") .. "\n")
   out:flush()
 end
+-- Each part opens its own sprite and window, so they can be shared out over processes.
+local parts = 0
 local function part(name, fn)
+  parts = parts + 1
+  if parts % SHARDS ~= SHARD then return end
   local ok, err = xpcall(fn, function(e) return tostring(type(e) == "table" and e.message or e) .. "\n" .. debug.traceback("", 2) end)
   if not ok then check(name, false, err) end
 end
@@ -129,6 +133,11 @@ local function area(d, spr)
   d.picture()
   return n, function(x, y) return copy:contains(x, y) end, b
 end
+-- The shortest loop: fewer frames to draw, where it's not about the frames.
+local function short(d)
+  d.click("loop", 2)
+  settle()
+end
 local function away(d) d.widgets.view.onmousemove { x = 1, y = 200 } end
 
 part("a selection is animated", function()
@@ -184,20 +193,22 @@ part("a selection is animated", function()
   check("nothing moves away from the selection", outside)
 
   -- Closed with nothing unwritten: no question. Opened again: it's all there.
-  W.answer = nil
+  local questions = 0
+  W.answer = function(p) questions = questions + 1 p.widgets[#p.widgets].onclick() end
   d.widgets.close.onclick()
+  W.answer = nil
   local d2 = open()
   settle()
   shot(d2, "again")
-  W.answer = nil
+  check("closing asks nothing once it's written, and opening again finds the zone", questions == 0 and d2.find("zone Leaves") ~= nil, questions .. " questions")
   d2.close()
-  check("closing and opening again", true)
   spr:close()
 end)
 
 part("painting in the window", function()
   local spr, art = scene()
   local d = open()
+  short(d)
   add(d, "Leaves")
   shot(d, "empty")
   check("a new zone starts empty, with the brush", area(d, spr) == 0)
@@ -342,7 +353,8 @@ end)
 
 part("handles, colours, solo and compare", function()
   local spr, art = scene()
-  local d = open()
+  local d, alerts = open(), #W.alerts
+  short(d)
   add(d, "Relight", "Light")
   d.key("KeyV")
   settle()
@@ -362,7 +374,7 @@ part("handles, colours, solo and compare", function()
   d.picture()
   d.drag { on(d, 30, 20) }
   settle()
-  check("the eyedropper", #W.alerts == 0)
+  check("the eyedropper", #W.alerts == alerts)
 
   -- Held, the art as it was: the middle of the canvas has its own colours.
   d.click("compare")
@@ -394,6 +406,7 @@ end)
 part("selecting", function()
   local spr = scene()
   local d = open()
+  short(d)
   add(d, "Breathe", "Life")
   d.click("everything")
   settle()
@@ -525,6 +538,7 @@ part("drawing on the sprite while it plays", function()
 end)
 
 part("layers", function()
+  local alerts = #W.alerts
   local spr = scene()
   local group = spr:newGroup()
   group.name = "Lamps"
@@ -585,7 +599,7 @@ part("layers", function()
   settle()
   d.picture()
   shot(d, "merged")
-  check("a group is animated as one", d.find("layer Lamp 1") == nil and #W.alerts == 0)
+  check("a group is animated as one", d.find("layer Lamp 1") == nil and #W.alerts == alerts)
   add(d, "Float", "Life")
   d.click("everything")
   settle()
@@ -610,14 +624,21 @@ part("a file the app exported", function()
   spr:close()
 end)
 
+part("sprites it can't take", function()
+  local spr = Sprite(16, 16, ColorMode.GRAY)
+  app.sprite = spr
+  local n = #W.alerts
+  commands.PixelShaderEditor.onclick()
+  check("grayscale is refused", #W.alerts == n + 1)
+  spr:close()
+end)
+
 part("every mode's settings", function()
   local spr = scene()
   spr.selection = Selection(Rectangle(8, 8, 90, 70))
   local d = open()
-  local tried, names = 0, {}
-  -- The shortest loop: fewer frames to draw.
-  d.click("loop", 2)
-  settle()
+  local tried, names, alerts = 0, {}, #W.alerts
+  short(d)
   W.answer = function(p)
     p.picture()
     local groups = {}
@@ -666,7 +687,7 @@ part("every mode's settings", function()
     settle()
     d.picture()
   end
-  check("every mode opens (" .. tried .. ")", (QUICK or tried == #names and tried >= 40) and #W.alerts == 0, W.alerts[1] and tostring(W.alerts[1].text))
+  check("every mode opens (" .. tried .. ")", (QUICK or tried == #names and tried >= 40) and #W.alerts == alerts, W.alerts[alerts + 1] and tostring(W.alerts[alerts + 1].text))
   W.answer = function(p) p.widgets[#p.widgets].onclick() end
   d.close()
   spr:close()
@@ -739,15 +760,6 @@ part("closing right after a change", function()
   d.close()
   W.answer = nil
   check("a change made just before closing is asked about", question)
-  spr:close()
-end)
-
-part("sprites it can't take", function()
-  local spr = Sprite(16, 16, ColorMode.GRAY)
-  app.sprite = spr
-  local n = #W.alerts
-  commands.PixelShaderEditor.onclick()
-  check("grayscale is refused", #W.alerts == n + 1)
   spr:close()
 end)
 

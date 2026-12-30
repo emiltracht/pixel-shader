@@ -23,7 +23,7 @@
 // app's pages make must stay on this computer: that's the offline check.
 // It runs in parts, one after another, each in an app of its own with a fresh profile and the
 // first sprite open: "link" (the extension's updates, sprites, tabs and windows), "closing" (from Aseprite), "updates"
-// (pasting, Restart to update), "busy" (a window that doesn't answer) and "tabs" (saved tabs, quitting).
+// (pasting, Restart to update), "windows" (Restart to update with several windows), "busy" (a window that doesn't answer) and "tabs" (saved tabs, quitting).
 //   PART=link                 only that part. Each app needs the relay's port to itself: CI runs
 //                             the parts side by side in network namespaces (.github/workflows/ci.yml)
 //   SHOT=/path/to/window.png  also saves a screenshot of the window
@@ -44,7 +44,7 @@ import { PORT } from "./relay.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 assert.ok(existsSync(join(here, "web/index.html")), "build the app first: npm run build");
-const PARTS = ["link", "closing", "updates", "busy", "tabs"];
+const PARTS = ["link", "closing", "updates", "windows", "busy", "tabs"];
 // A packaged build plays only the first: the others need e2e-app.mjs.
 const part = process.env.APP ? "link" : process.env.PART;
 assert.ok(!part || PARTS.includes(part), `PART is one of ${PARTS.join(", ")}`);
@@ -59,7 +59,7 @@ if (!part) {
 const tmp = mkdtempSync(join(tmpdir(), "ps-e2e-"));
 const step = (what) => console.log(`ok   ${performance.now().toFixed(0).padStart(5)} ms  ${what}`);
 const until = async (what, f, ms = 30_000) => {
-  for (const end = Date.now() + ms; Date.now() < end; await new Promise((r) => setTimeout(r, 100))) {
+  for (const end = Date.now() + ms; Date.now() < end; await new Promise((r) => setTimeout(r, 50))) {
     const v = await f();
     if (v) return v;
   }
@@ -92,7 +92,8 @@ if (withExtension) {
 // ---- the app (writing its token for the extension under $XDG_CONFIG_HOME)
 const profile = join(tmp, "profile");
 const tokenFile = join(tmp, "config/Pixel Shader/aseprite-link");
-const args = [`--user-data-dir=${profile}`, "--remote-debugging-port=0"];
+// Reduced motion: without a graphics card, drawing what moves for decoration takes the processor from the rest.
+const args = [`--user-data-dir=${profile}`, "--remote-debugging-port=0", "--force-prefers-reduced-motion"];
 const start = (env) => spawn(process.env.APP ?? electron, process.env.APP ? args : [join(here, "e2e-app.mjs"), ...args],
   { stdio: ["pipe", "pipe", "pipe"], env: { ...process.env, XDG_CONFIG_HOME: join(tmp, "config"), ...env } });
 /** The person's answer to whether the app keeps the extension up to date. */
@@ -121,6 +122,7 @@ let installed = false;
 let installs = 0;
 let pasted = 0;
 let crashes = 0;
+let saves = 0;
 const opened = [];
 const asked = [];
 createInterface({ input: app.stdout }).on("line", (line) => {
@@ -130,6 +132,7 @@ createInterface({ input: app.stdout }).on("line", (line) => {
   if (line.startsWith("openPath ")) opened.push(line.slice(9));
   if (line === "pasted") pasted++;
   if (line === "crashed") crashes++;
+  if (line === "saved") saves++;
   const m = line.match(/^request (\S+) (\S+)$/);
   if (m) requests.push({ type: m[1], url: m[2] });
 });
@@ -142,8 +145,16 @@ const quit = (code) => {
 process.on("exit", quit);
 
 const devtools = await until("devtools port", () => existsSync(join(profile, "DevToolsActivePort")) && readFileSync(join(profile, "DevToolsActivePort"), "utf8").split("\n")[0]);
-const pages = async () => (await (await fetch(`http://127.0.0.1:${devtools}/json/list`)).json())
-  .filter((t) => t.type === "page" && t.url.startsWith("app://pixel-shader/"));
+/** The app's windows. A request that gets no answer (seen in CI, where it took fetch's own five minutes) is sent again. */
+const pages = async () => {
+  let list;
+  for (let tries = 4; !list; tries--) {
+    list = await fetch(`http://127.0.0.1:${devtools}/json/list`, { signal: AbortSignal.timeout(5000) }).then((r) => r.json()).catch((err) => {
+      if (tries === 1 || err.name !== "TimeoutError") throw err;
+    });
+  }
+  return list.filter((t) => t.type === "page" && t.url.startsWith("app://pixel-shader/"));
+};
 
 /** Chrome DevTools Protocol on one of the app's pages. */
 async function attach(target) {
@@ -171,7 +182,6 @@ let live = firstWindow;
 const pageText = () => evaluate("document.body?.innerText ?? ''");
 
 await until("the app to start", async () => (await evaluate("document.readyState")) === "complete" && (await pageText()).length > 0);
-step(`the app runs from ${await evaluate("location.origin")}`);
 const token = await until("the token for the extension", () => existsSync(tokenFile) && readFileSync(tokenFile));
 assert.equal(token.length, 32);
 assert.equal(statSync(tokenFile).mode & 0o777, 0o600);
@@ -395,6 +405,12 @@ const openWindow = async (link = "") => {
   await until("it to load", () => win.evaluate(`location.protocol === "app:" && document.readyState === "complete" && document.body.innerText.length > 0`));
   return win;
 };
+/** Saves page `id`'s edits now, rather than wait for autosave. */
+const saveNow = async (id) => {
+  const n = saves;
+  app.stdin.write(`save ${id}\n`);
+  await until("the edits to be saved", () => saves > n);
+};
 
 if (part === "link" && !process.env.APP) {
   // Closing a window closes its art, as in any art app: a tab with unsaved edits asks first.
@@ -494,13 +510,13 @@ if (part !== "link") {
       tab.onsuccess = () => res({ tabs: index.result?.order.length, active: index.result?.active, layers: tab.result?.layers.order.length });
     };
   })`).catch(() => null));
-  /** After the stub's reload: the editor with its update button, and its tabs restored. */
+  /** After the stub's reload: the editor with its update button, and its tabs restored. Never the page from before it. */
   const reloaded = (ev = evaluate, tabs = before + 1) =>
-    until("the reloaded editor", () => ev(`!!${restart} && (${!tabs} || document.querySelectorAll('[role="tab"]').length === ${tabs})`));
+    until("the reloaded editor", () => ev(`!window.seen && !!${restart} && (${!tabs} || document.querySelectorAll('[role="tab"]').length === ${tabs}) && (window.seen = true)`));
   const tab = (id) => `document.querySelector('[role="tab"][data-tab="${id}"]')`;
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   // The first window's tabs, once an image was pasted into one of its own, and a second window.
-  let tabIds, active, sprite, stuck, secondPage;
+  let tabIds, active, sprite, stuck;
   const pastedTabs = async () => {
     tabIds = await tabIdsNow();
     active = await frontTab();
@@ -586,72 +602,14 @@ if (part !== "link") {
     assert.equal((await stored(sprite)).layers, spriteLayers + 1);
     step("a tab that can't be saved stops Restart to update; once it saves, the update installs");
 
-    // Two clicks at once: one flush, one install.
-    await reloaded();
-    stuck = await openWindow();
-    secondPage = stuck.id;
-    await reloaded(stuck.evaluate, 0); // its own tabs
-    installed = false;
-    const once = installs;
-    await evaluate(`${restart}.click(); ${restart}.click()`);
-    await until("the update to install", () => installed);
-    await sleep(1500);
-    assert.equal(installs, once + 1, "two clicks, two installs");
-    step("two clicks on Restart to update install once");
-
-    // An edit here while the other window is slow to answer (paused in the debugger): saved before installing.
-    await reloaded();
-    await reloaded(stuck.evaluate, 0);
-    installed = false;
-    const activeLayers = (await stored(active)).layers;
-    const rows = await layerRows();
-    await stuck.call("Debugger.enable");
-    await stuck.call("Debugger.pause");
-    await evaluate(`${restart}.click()`);
-    await sleep(1000);
-    await paste("paste-as-layer");
-    await until("the pasted layer", async () => (await layerRows()) === rows + 1);
-    await stuck.call("Debugger.resume").catch(() => {});
-    await stuck.call("Debugger.disable");
-    await until("the update to install", () => installed);
-    assert.equal((await stored(active)).layers, activeLayers + 1, "the edit made while the other window was slow");
-    step("an edit made while another window is slow to answer is saved before the update installs");
-
-    // While the other window is slow, another window opens (with the saved tabs) and gets
-    // an edit: that window wasn't asked to save, so the update waits for it.
-    await reloaded();
-    await reloaded(stuck.evaluate, 0);
-    installed = false;
-    const lateLayers = (await stored(active)).layers;
-    await stuck.call("Debugger.enable");
-    await stuck.call("Debugger.pause");
-    await evaluate(`${restart}.click()`);
-    const late = await aseprite();
-    const lateWindow = await openWindow(late.link);
-    await late.message("hello");
-    await reloaded(lateWindow.evaluate);
-    const pastedRows = `document.body.innerText.match(/\\bPasted\\b/g)?.length ?? 0`;
-    const lateRows = await lateWindow.evaluate(pastedRows);
-    await paste("paste-as-layer", lateWindow.id);
-    await until("the pasted layer", async () => (await lateWindow.evaluate(pastedRows)) === lateRows + 1);
-    await stuck.call("Debugger.resume").catch(() => {});
-    await stuck.call("Debugger.disable");
-    await until("the update to install", () => installed);
-    assert.equal((await stored(active)).layers, lateLayers + 1, "the edit in the window that opened during Restart to update");
-    lateWindow.cdp.close();
-    app.stdin.write(`close ${lateWindow.id}\n`);
-    await until("the window to close", async () => !(await pages()).some((p) => p.id === lateWindow.id));
-    late.ws.close();
-    step("an edit in a window that opened while another was slow to answer is saved before the update installs");
-
-    stuck.cdp.close();
-
     // The session's window closed and handed to the crashed one, which loads again (as after the app
     // restarts, nothing of it in sessionStorage): the reconnect takes up the restored tab, with its
     // unexported layer, and old packets stay refused.
     await reloaded();
+    const second = await openWindow();
+    second.cdp.close();
     const crashed = crashes;
-    app.stdin.write(`crash ${secondPage}\n`); // the update reloaded it
+    app.stdin.write(`crash ${second.id}\n`);
     await until("the crash", () => crashes > crashed);
     app.stdin.write(`close ${firstPage}\n`);
     await until("the window to close", async () => !(await pages()).some((p) => p.id === firstPage));
@@ -730,13 +688,76 @@ if (part !== "link") {
     step("an update whose download is gone isn't installed: the button becomes Download update");
   }
 
+  if (part === "windows") {
+    await paste("paste");
+    await until("the pasted image's tab", async () => (await tabs()) === before + 1);
+    await pastedTabs();
+    await saveNow(firstPage);
+    // Two clicks at once: one flush, one install.
+    await reloaded();
+    stuck = await openWindow();
+    await reloaded(stuck.evaluate, 0); // its own tabs
+    installed = false;
+    const once = installs;
+    await evaluate(`${restart}.click(); ${restart}.click()`);
+    await until("the update to install", () => installed);
+    await sleep(1500);
+    assert.equal(installs, once + 1, "two clicks, two installs");
+    step("two clicks on Restart to update install once");
+
+    // An edit here while the other window is slow to answer (paused in the debugger): saved before installing.
+    await reloaded();
+    await reloaded(stuck.evaluate, 0);
+    installed = false;
+    const activeLayers = (await stored(active)).layers;
+    const rows = await layerRows();
+    await stuck.call("Debugger.enable");
+    await stuck.call("Debugger.pause");
+    await evaluate(`${restart}.click()`);
+    await sleep(1000);
+    await paste("paste-as-layer");
+    await until("the pasted layer", async () => (await layerRows()) === rows + 1);
+    await stuck.call("Debugger.resume").catch(() => {});
+    await stuck.call("Debugger.disable");
+    await until("the update to install", () => installed);
+    assert.equal((await stored(active)).layers, activeLayers + 1, "the edit made while the other window was slow");
+    step("an edit made while another window is slow to answer is saved before the update installs");
+
+    // While the other window is slow, another window opens (with the saved tabs) and gets
+    // an edit: that window wasn't asked to save, so the update waits for it.
+    await reloaded();
+    await reloaded(stuck.evaluate, 0);
+    installed = false;
+    const lateLayers = (await stored(active)).layers;
+    await stuck.call("Debugger.enable");
+    await stuck.call("Debugger.pause");
+    await evaluate(`${restart}.click()`);
+    const late = await aseprite();
+    const lateWindow = await openWindow(late.link);
+    await late.message("hello");
+    await reloaded(lateWindow.evaluate);
+    const pastedRows = `document.body.innerText.match(/\\bPasted\\b/g)?.length ?? 0`;
+    const lateRows = await lateWindow.evaluate(pastedRows);
+    await paste("paste-as-layer", lateWindow.id);
+    await until("the pasted layer", async () => (await lateWindow.evaluate(pastedRows)) === lateRows + 1);
+    await stuck.call("Debugger.resume").catch(() => {});
+    await stuck.call("Debugger.disable");
+    await until("the update to install", () => installed);
+    assert.equal((await stored(active)).layers, lateLayers + 1, "the edit in the window that opened during Restart to update");
+    lateWindow.cdp.close();
+    app.stdin.write(`close ${lateWindow.id}\n`);
+    await until("the window to close", async () => !(await pages()).some((p) => p.id === lateWindow.id));
+    late.ws.close();
+    step("an edit in a window that opened while another was slow to answer is saved before the update installs");
+    stuck.cdp.close();
+  }
+
   if (part === "busy") {
     await paste("paste");
     await until("the pasted image's tab", async () => (await tabs()) === before + 1);
     await pastedTabs();
     await until("the pasted image saved", async () => (await stored(active))?.layers === 1);
     stuck = await openWindow();
-    secondPage = stuck.id;
     await reloaded(stuck.evaluate, 0);
     // An attempt that works, for the late reply below to come from.
     await evaluate(`${restart}.click()`);
@@ -747,13 +768,14 @@ if (part !== "link") {
     await reloaded();
     await reloaded(stuck.evaluate, 0);
     installed = false;
-    const hang = stuck.call("Runtime.evaluate", { expression: "for (const end = Date.now() + 13000; Date.now() < end;);" }).catch(() => {});
+    app.stdin.write("answer-within 2000\n"); // not 10 s, to not sit through it
+    const hang = stuck.call("Runtime.evaluate", { expression: "for (const end = Date.now() + 4000; Date.now() < end;);" }).catch(() => {});
     await sleep(500);
     await evaluate(`window.busy = false; new MutationObserver((_, o) => {
       if (document.body.innerText.includes("Couldn't restart to update: a window is still busy")) (window.busy = true), o.disconnect();
     }).observe(document.body, { subtree: true, childList: true, characterData: true }); ${restart}.click()`);
     await sleep(500);
-    app.stdin.write(`stale ${secondPage}\n`);
+    app.stdin.write(`stale ${stuck.id}\n`);
     await sleep(1500);
     assert.equal(installed, false, "an earlier attempt's reply counted");
     await hang;
@@ -761,11 +783,11 @@ if (part !== "link") {
     assert.equal(installed, false, "installed although a window didn't answer in time");
     assert.equal(await evaluate("window.busy"), true, "giving up said nothing");
     stuck.cdp.close();
-    app.stdin.write(`crash ${secondPage}\n`);
+    app.stdin.write(`crash ${stuck.id}\n`);
     await sleep(1000);
     await evaluate(`${restart}.click()`);
     await until("the update to install", () => installed, 15_000);
-    step("Restart to update gives up on a window that doesn't answer in 10 s and says so, and skips a crashed one");
+    step("Restart to update gives up on a window that doesn't answer in time and says so, and skips a crashed one");
   }
 
   if (part === "tabs") {
@@ -780,11 +802,14 @@ if (part !== "link") {
       s.send({ ...spriteMessage(null), name }, [sky, canopy]);
       await until(`${name} to open`, async () => (await win.evaluate("document.body.innerText")).includes(`Opened ${name} from Aseprite`));
       const id = await win.evaluate(`document.querySelector('[role="tab"][aria-selected="true"]').dataset.tab`);
+      await saveNow(win.id);
       linked.push({ s, win, id, layers: await until(`${name} saved`, async () => (await stored(id, win.evaluate))?.layers) });
     }
     // The second window saves first, the first last.
     for (const { win, id, layers } of [...linked].reverse()) {
       await paste("paste-as-layer", win.id);
+      await until("the pasted layer", () => win.evaluate(`/\\bPasted\\b/.test(document.body.innerText)`));
+      await saveNow(win.id);
       await until("the pasted layer saved", async () => (await stored(id, win.evaluate))?.layers === layers + 1);
     }
     const order = await linked[0].win.evaluate(`new Promise((res) => (indexedDB.open("pixel-shader-rework").onsuccess = (e) => {
@@ -816,6 +841,7 @@ if (part !== "link") {
     x.send({ ...spriteMessage(null), name: "e2e-x" }, [sky, canopy]);
     await until("e2e-x to open", async () => (await winX.evaluate("document.body.innerText")).includes("Opened e2e-x from Aseprite"));
     const xTab = await winX.evaluate(`document.querySelector('[role="tab"][aria-selected="true"]').dataset.tab`);
+    await saveNow(winX.id);
     await until("e2e-x saved", async () => (await stored(xTab, winX.evaluate))?.layers);
     winX.cdp.close();
     app.stdin.write(`close ${winX.id}\n`);
@@ -844,7 +870,7 @@ if (part !== "link") {
     heardX = x.received.length;
     await w2.evaluate(`indexedDB.open("pixel-shader-rework").onsuccess = (e) => {
       const docs = e.target.result.transaction("docs", "readwrite").objectStore("docs");
-      const end = Date.now() + 2500;
+      const end = Date.now() + 1500;
       (function hold() { docs.get("tabs").onsuccess = () => Date.now() < end && hold(); })();
     }`);
     await handTo(w2, x);
@@ -939,7 +965,7 @@ if (part === "closing") {
       assert.ok(after.length === before.length + 1 && before.every((t) => after.includes(t)), what);
     };
     const reload = async (change) => {
-      await new Promise((r) => setTimeout(r, 1500)); // autosaved
+      await saveNow(win.id);
       const hellos = count(s, "hello");
       before = await tabs();
       await win.evaluate(`(() => { const k = "pixel-shader:aseprite", v = JSON.parse(sessionStorage.getItem(k)); sessionStorage.setItem(k, JSON.stringify({ ...v, ...${JSON.stringify(change)} })); })()`);
@@ -997,7 +1023,7 @@ if (part === "closing") {
   }
   await win.evaluate(`document.querySelector('[role="tab"][data-tab="${mine}"]').click()`);
   const reload = async () => {
-    await new Promise((r) => setTimeout(r, 1500)); // autosaved
+    await saveNow(win.id);
     const n = count(s, "hello");
     await win.call("Page.reload");
     await until("the link after a reload", () => count(s, "hello") > n);
@@ -1047,7 +1073,6 @@ if (process.env.SHOT) {
 if (process.env.APP) {
   assert.equal(readFileSync(join(tmp, "config/Pixel Shader/aseprite-app"), "utf8"), process.env.APP);
   step("packaged build: it wrote where the extension starts it from");
-  step("packaged build: the request log is e2e-app.mjs's, so the offline check runs without APP");
   cdp.close();
   ase.ws.close();
   process.exit(0);
