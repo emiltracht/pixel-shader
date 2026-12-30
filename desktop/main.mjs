@@ -134,7 +134,9 @@ async function onOpen(link, show) {
   const contents = win.webContents;
   const crashed = contents.isCrashed();
   if (crashed) contents.reload();
-  if (crashed || contents.isLoading()) await new Promise((res) => contents.once("did-finish-load", res).once("destroyed", res));
+  // Setting the hash (below) counts as loading for a moment too, for a link that comes right after
+  // another: that one stops, but never finishes a load.
+  if (crashed || contents.isLoading()) await new Promise((res) => contents.once(crashed ? "did-finish-load" : "did-stop-loading", res).once("destroyed", res));
   if (contents.isDestroyed()) return; // closed while it loaded
   // Asked for in Aseprite (show): its tab comes to the front too.
   await contents.executeJavaScript(`location.hash = ${JSON.stringify(`aseprite=${link}${show ? "&show=1" : ""}`)}`);
