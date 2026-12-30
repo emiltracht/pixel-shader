@@ -2,7 +2,8 @@ import { create } from "zustand";
 import { deleteTab, loadTab } from "../persist";
 import { useStore } from "../store";
 import { useArtNotice } from "../artFrames";
-import { docToProject, docToResult, hasOwnLayers, isNewer, spriteToDoc, type CelAt, type CelInfo, type SpriteHeader } from "./convert";
+import { aseResult } from "../aseExport";
+import { docToProject, hasOwnLayers, isNewer, spriteToDoc, type CelAt, type CelInfo, type SpriteHeader } from "./convert";
 import { EXTENSION_URL, outdatedExtension } from "./extension";
 import { Channel, FROM_APP, FROM_ASEPRITE, decodeMessage, encodeMessage, fromBase64Url } from "./wire";
 import { count } from "../stats";
@@ -236,10 +237,10 @@ let heard = 0;
 /** How long a session that sends nothing keeps the next one waiting for its sprite. */
 const SPRITE_WAIT = 15_000;
 
-/** Whether this session can't be left yet: Aseprite is writing its export, or its sprite is on the way. */
+/** Whether this session can't be left yet: its export is being made or written, or its sprite is on the way. */
 function held() {
-  const { tabId, status } = useBridge.getState();
-  return !!pendingExport || !!loading ||
+  const { tabId, status, busy } = useBridge.getState();
+  return busy || !!loading ||
     (!!saved && !tabId && (status === "connecting" || status === "connected") && Date.now() - heard < SPRITE_WAIT);
 }
 
@@ -262,7 +263,7 @@ function onDesktopLink(hash: URLSearchParams) {
   if (hash.has("show") && tabId && loading !== saved) {
     if (s.tabs.some((t) => t.id === tabId)) {
       if (s.activeTab !== tabId) s.switchTab(tabId);
-    } else if (!pendingExport) {
+    } else if (!useBridge.getState().busy) {
       // Its tab was closed: ask Aseprite for the sprite again.
       saved!.tabId = null;
       return switchLink(hash);
@@ -635,7 +636,10 @@ async function exportSprite(id: string): Promise<boolean> {
   let timer = 0, sent = false;
   try {
     const at = useSaved.getState().edits[s.activeTab] ?? 0;
-    const { header, blobs } = docToResult(s, s.labelsVersion, cels, { fxLayers: saved?.fxLayers === true, layerMix: saved?.layerMix === true });
+    // Aseprite may send another sprite or go while it's being made.
+    const n = saved?.n, link = ws;
+    const { header, blobs } = await aseResult(s, s.labelsVersion, cels, { fxLayers: saved?.fxLayers === true, layerMix: saved?.layerMix === true });
+    if (ws !== link || useBridge.getState().status !== "connected") throw new Error("Aseprite disconnected.");
     const done = new Promise<{ ok: boolean; message?: string }>((res) => {
       const mine = (ok: boolean, message?: string) => res({ ok, message });
       pendingExport = mine;
@@ -649,7 +653,7 @@ async function exportSprite(id: string): Promise<boolean> {
       }, 180_000);
     });
     pendingExportId = id;
-    sent = send({ ...header, id, n: saved?.n }, blobs);
+    sent = send({ ...header, id, n }, blobs);
     if (!sent) {
       pendingExport?.(false, "Aseprite isn't connected.");
       pendingExport = null;
