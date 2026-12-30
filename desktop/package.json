@@ -17,10 +17,10 @@
     "dist": "node build.mjs --release && electron-builder"
   },
   "dependencies": {
-    "@noble/ciphers": "2.4.0",
+    "@noble/ciphers": "2.5.0",
     "electron-updater": "6.8.12",
     "onnxruntime-node": "1.31.1",
-    "ws": "8.23.1"
+    "ws": "8.23.4"
   },
   "overrides": {
     "minimatch@>=7": "^11.0.8",
@@ -29,7 +29,7 @@
     "tar": "^8.0.2"
   },
   "devDependencies": {
-    "electron": "45.7.0",
+    "electron": "45.8.2",
     "electron-builder": "26.18.0",
     "fengari": "0.1.5"
   },
