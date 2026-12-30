@@ -145,7 +145,7 @@ async function start() {
     process.exit(1);
   }
   // The first visit compiles the app; on the Pi that's slow enough to time out a preview.
-  await fetch(`${local}/src/main.tsx`).catch(() => {});
+  await fetch(`${local}/src/editor.tsx`).catch(() => {});
 
   const head = git("rev-parse", "--abbrev-ref", "HEAD");
   const branch = head === "HEAD" ? `detached at ${git("rev-parse", "--short", "HEAD")}` : head;

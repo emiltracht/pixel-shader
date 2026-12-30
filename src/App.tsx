@@ -13,6 +13,7 @@ import { useNodesUI } from "./components/nodesUI";
 const loadNodes = () => import("./components/NodesPanel");
 const NodesPanel = lazy(() => loadNodes().then((m) => ({ default: m.NodesPanel })));
 import { Welcome } from "./components/Welcome";
+import { EditorActions } from "./components/EditorActions";
 import { EmptyTab, recentFile } from "./components/EmptyTab";
 import { syncMenu } from "./menu";
 import { DEMO_TIMELINE_H, InspectorRail, PanelToggle, RAIL, ResizeHandle, TIMELINE_H, useDemoTabs, usePanelWidths, usePanels, useSizes } from "./components/Rails";
@@ -56,15 +57,6 @@ export function App() {
   // Opened from Aseprite and its sprite isn't here yet.
   const awaiting = useBridge((b) => b.active && !b.tabId);
   const fileInput = useRef<HTMLInputElement>(null);
-  // The landing page's entrance plays once per page load, and only when the
-  // landing page is where the visitor arrives: not after saved art comes back,
-  // and not on a new empty tab later. It's decided once the saved tabs are
-  // restored, so a reload with art open never starts it.
-  const intro = useRef<"wait" | "play" | "done">("wait");
-  if (restored && intro.current === "wait") intro.current = landing ? "play" : "done";
-  useEffect(() => {
-    if (intro.current === "play") intro.current = "done";
-  });
   // dragenter/leave fire for every child crossed; count them so the overlay
   // only disappears when the drag really leaves the window.
   const dragDepth = useRef(0);
@@ -383,12 +375,6 @@ export function App() {
     }
   };
 
-  // The landing page's tutorial: the visitor's own art, and the tour from the top once it's open.
-  const openTutorial = async (f: File) => {
-    await openFile(f, f.name);
-    if (useStore.getState().image) restartTour();
-  };
-
   const dropHandlers = {
     onDragEnter: (e: React.DragEvent) => {
       if (!e.dataTransfer.types.includes("Files")) return;
@@ -459,7 +445,7 @@ export function App() {
       {landing ? (
         <div className="col-span-full">
           {/* Until the saved tabs are back, just the void: the editor or the landing page follows. */}
-          {restored && <Welcome onFile={(f) => openFile(f, f.name)} onDemo={openDemo} onTutorial={openTutorial} intro={intro.current === "play"} />}
+          {restored && <Welcome actions={<EditorActions onDemo={openDemo} />} onDemo={openDemo} />}
         </div>
       ) : (
         <>
