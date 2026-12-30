@@ -31,6 +31,8 @@ await build({
   platform: "node",
   format: "esm",
   packages: "external",
+  // What Vite fills in (src/bridge/session.ts).
+  define: { "import.meta.env.VITE_RELAY_URL": "undefined", __EXTENSION_VERSION__: '"9.9.9"' },
   external: ["./scripts/build-extension.mjs", "./scripts/lua/compile.mjs"],
   outdir,
   outExtension: { ".js": ".mjs" },

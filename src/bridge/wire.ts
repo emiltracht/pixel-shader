@@ -85,6 +85,9 @@ export class Channel {
    */
   constructor(private key: Uint8Array, private from: number, private expect: number, public received = 0) {}
 
+  /** Whether a message has only come in part so far. */
+  get receiving() { return this.partial.size > 0; }
+
   /** The socket messages for one message. */
   seal(message: Uint8Array): Uint8Array[] {
     const id = this.nextId;

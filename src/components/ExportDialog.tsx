@@ -1,7 +1,7 @@
 import { fpsText } from "../artFrames";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { frameCount } from "../engine/types";
-import { docToAse, writeAse } from "../aseWrite";
+import { aseFile } from "../aseExport";
 import { exportGif, exportSheet, exportZip, type ExportKind } from "../exporters";
 import { baseName, canvasToBlob, download, pixelsToCanvas, upscale } from "../io";
 import { saveProject } from "../persist";
@@ -80,7 +80,7 @@ export function ExportDialog() {
       if (kind === "project") {
         download(await saveProject(s), (file = `${name}.pxshader.json`));
       } else if (kind === "aseprite") {
-        const bytes = await writeAse(docToAse(s, s.labelsVersion));
+        const bytes = await aseFile(s, s.labelsVersion);
         download(new Blob([bytes as BlobPart], { type: "application/octet-stream" }), (file = `${name}.aseprite`));
       } else {
         const frames = await renderFramesWithProgress(s, s.labelsVersion, (i, total) => setProgress(`Rendering ${i}/${total}`));
