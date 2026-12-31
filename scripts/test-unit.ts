@@ -7,6 +7,7 @@ import { LOW, guessBits, modelInput, patchesOf, scaleOf, selectionOf } from "../
 import { cloneFx, packFx, splitFx } from "../src/fx";
 import { flattenGroup, type LayerInfo } from "../src/layers";
 import { rle, unrle } from "../src/persist";
+import { MAX_SHEET, sheetData, sheetLayout, type SheetSpec } from "../src/sheet";
 import { tailnetSlots } from "./dev-slots.mjs";
 import { PICTURE_HEIGHT, exact, pictureOf, snapAngle, turned, type Picture, type Values } from "../src/pictures";
 import { optionIcon } from "../src/ui/optionIcons";
@@ -365,6 +366,33 @@ export async function run() {
     check(input.w === 48 * k && input.h === 64 * k && rgb(0, 0) === "200,100,50" && rgb(k - 1, k - 1) === "200,100,50" && rgb(40 * k, 0) === "128,128,128",
       "object finder: art is scaled by whole pixels and transparency is grey");
     report("object finder: the model's guesses become whole-pixel selections");
+  }
+
+  {
+    let clash = "", outside = "", long = "", off = "";
+    for (const [w, h] of [[16, 16], [37, 9], [320, 180]]) for (const scale of [1, 3, 8]) for (const count of [1, 7, 48, 97])
+      for (const columns of [0, 1, 7, 8]) for (const vertical of [false, true]) {
+        const spec: SheetSpec = { w, h, scale, count, columns, vertical }, id = JSON.stringify(spec);
+        const sheet = sheetLayout(spec), data = sheetData(spec, 2.5, "fern", "fern.png");
+        const frames = Array.from({ length: count }, (_, i) => data.frames[i].frame);
+        // Frames sit on a grid of their own size, so two overlap only when they start at the same place.
+        if (new Set(frames.map((f) => `${f.x},${f.y}`)).size !== count || frames.some((f) => f.x % (w * scale) || f.y % (h * scale))) clash = id;
+        if (frames.some((f) => f.x + f.w > sheet.w || f.y + f.h > sheet.h)) outside = id;
+        if ((vertical ? sheet.h : sheet.w) > MAX_SHEET) long = id;
+        if (Object.values(data.frames).reduce((t, f) => t + f.duration, 0) !== 2500) off = id;
+      }
+    check(!clash, `sprite sheet: every frame has its own cell (${clash})`);
+    check(!outside, `sprite sheet: every frame is inside the sheet (${outside})`);
+    check(!long, `sprite sheet: a line too long for a canvas wraps (${long})`);
+    check(!off, `sprite sheet: frame times add up to the loop (${off})`);
+    const spec: SheetSpec = { w: 10, h: 20, scale: 2, count: 5, columns: 2 };
+    const places = (vertical: boolean) => [0, 1, 2, 3, 4].map((i) => sheetLayout({ ...spec, vertical }).at(i).join()).join(" ");
+    check(places(false) === "0,0 20,0 0,40 20,40 0,80" && places(true) === "0,0 0,40 20,0 20,40 40,0", "sprite sheet: rows run right then down, columns down then right");
+    const { frames, meta } = sheetData(spec, 1, "fern", "fern_sheet.png");
+    const tag = meta.frameTags[0];
+    check(Object.keys(frames).join() === "0,1,2,3,4" && tag.name === "fern" && tag.from === 0 && tag.to === 4 && meta.image === "fern_sheet.png" &&
+      meta.size.w === 40 && meta.size.h === 120 && meta.scale === "1", "sprite sheet: frames are named by number and the loop is a tag, as engines look them up");
+    report("sprite sheets: frames laid out, wrapped and described for engines");
   }
 
   {

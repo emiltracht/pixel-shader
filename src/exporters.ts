@@ -1,6 +1,7 @@
 import { encodeGif } from "./engine/gif";
 import { canvasToBlob, pixelsToCanvas, upscale } from "./io";
 import type { PngJob } from "./pngWorker";
+import { MAX_SHEET, sheetData, sheetLayout } from "./sheet";
 
 export type ExportKind = "gif" | "sheet" | "zip";
 
@@ -26,24 +27,26 @@ export async function exportGif(job: ExportJob): Promise<Blob> {
 
 /** All frames in a grid: left to right then down, or top to bottom then right when vertical. Ready for game engines. */
 export async function exportSheet(job: ExportJob): Promise<Blob> {
-  const { w, h, scale, frames, vertical } = job;
-  const n = frames.length;
-  let along = job.columns > 0 ? Math.min(job.columns, n) : n;
-  // Browsers refuse canvases wider/taller than ~16k px: wrap into more lines.
-  const MAX = 16384;
-  along = Math.max(1, Math.min(along, Math.floor(MAX / ((vertical ? h : w) * scale))));
-  const lines = Math.ceil(n / along);
-  if (lines * (vertical ? w : h) * scale > MAX) throw new Error("sprite sheet would exceed 16384 px. Lower the scale");
+  const { w, h, scale, frames } = job;
+  const layout = sheetLayout({ ...job, count: frames.length });
+  if (Math.max(layout.w, layout.h) > MAX_SHEET) throw new Error(`sprite sheet would exceed ${MAX_SHEET} px. Lower the scale`);
   const sheet = document.createElement("canvas");
-  sheet.width = w * scale * (vertical ? lines : along);
-  sheet.height = h * scale * (vertical ? along : lines);
+  sheet.width = layout.w;
+  sheet.height = layout.h;
   const ctx = sheet.getContext("2d")!;
-  frames.forEach((f, i) => {
-    const c = pixelsToCanvas(upscale(f, w, h, scale), w * scale, h * scale);
-    const [col, row] = vertical ? [Math.floor(i / along), i % along] : [i % along, Math.floor(i / along)];
-    ctx.drawImage(c, col * w * scale, row * h * scale);
-  });
+  frames.forEach((f, i) => ctx.drawImage(pixelsToCanvas(upscale(f, w, h, scale), layout.fw, layout.fh), ...layout.at(i)));
   return canvasToBlob(sheet);
+}
+
+/** The sheet with a JSON file that says where its frames are and how long each shows (see sheetData), in a ZIP. */
+export async function exportSheetWithData(job: ExportJob, name: string, sheetName: string): Promise<Blob> {
+  const png = await exportSheet(job);
+  const { default: JSZip } = await import("jszip");
+  const zip = new JSZip();
+  const data = sheetData({ ...job, count: job.frames.length }, job.loopSeconds, name, `${sheetName}.png`);
+  zip.file(`${sheetName}.png`, png);
+  zip.file(`${sheetName}.json`, JSON.stringify(data, null, 1));
+  return zip.generateAsync({ type: "blob" });
 }
 
 /** Scaled pixels encoded at once, in bytes, so memory stays as low as one by one: huge frames still go one by one. */
