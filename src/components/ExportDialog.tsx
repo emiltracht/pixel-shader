@@ -2,10 +2,11 @@ import { fpsText } from "../artFrames";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { frameCount } from "../engine/types";
 import { aseFile } from "../aseExport";
-import { exportGif, exportSheet, exportZip, type ExportKind } from "../exporters";
+import { exportGif, exportSheet, exportSheetWithData, exportZip, type ExportKind } from "../exporters";
 import { baseName, canvasToBlob, download, pixelsToCanvas, upscale } from "../io";
 import { saveProject } from "../persist";
 import { renderComposite, renderFramesWithProgress } from "../runtime";
+import { sheetLayout } from "../sheet";
 import { useStore } from "../store";
 import { CheckIcon, ClipboardIcon, DownloadIcon, HeartIcon } from "../ui/icons";
 import { Dialog } from "../ui/grid";
@@ -41,6 +42,8 @@ export function ExportDialog() {
   const [columns, setColumns] = useState(0);
   const [direction, setDirection] = useState<"vertical" | "horizontal">("vertical");
   const vertical = direction === "vertical";
+  // A JSON file beside the sheet, with where each frame is and its timing.
+  const [data, setData] = useState(false);
   const [busy, setBusy] = useState(false);
   // What a running export is doing, for the button: "Rendering 12/48", "Encoding".
   const [progress, setProgress] = useState("");
@@ -66,10 +69,8 @@ export function ExportDialog() {
   if (!open || !image) return null;
   const n = frameCount(settings);
   const name = baseName(imageName);
-  const wanted = columns === 0 ? n : columns === -1 ? Math.ceil(Math.sqrt(n)) : columns;
-  // Mirror the exporter's 16k canvas limit so the size shown is the size you get.
-  const along = Math.max(1, Math.min(wanted, n, Math.floor(16384 / ((vertical ? image.h : image.w) * scale))));
-  const lines = Math.ceil(n / along);
+  const perLine = columns === -1 ? Math.ceil(Math.sqrt(n)) : columns;
+  const zipped = kind === "zip" || (kind === "sheet" && data);
 
   const run = async () => {
     const s = useStore.getState();
@@ -86,9 +87,13 @@ export function ExportDialog() {
         const frames = await renderFramesWithProgress(s, s.labelsVersion, (i, total) => setProgress(`Rendering ${i}/${total}`));
         setProgress("Encoding");
         await new Promise((r) => setTimeout(r));
-        const job = { frames, w: image.w, h: image.h, scale, loopSeconds: settings.loopSeconds, columns: along, vertical };
+        const job = { frames, w: image.w, h: image.h, scale, loopSeconds: settings.loopSeconds, columns: perLine, vertical };
         if (kind === "gif") download(await exportGif(job), (file = `${name}.gif`));
-        else if (kind === "sheet") download(await exportSheet(job), (file = `${name}_sheet_${n}f.png`));
+        else if (kind === "sheet") {
+          const sheet = `${name}_sheet_${n}f`;
+          if (data) download(await exportSheetWithData(job, name, sheet), (file = `${sheet}.zip`));
+          else download(await exportSheet(job), (file = `${sheet}.png`));
+        }
         else download(await exportZip(job, name), (file = `${name}_frames.zip`));
       }
       setDone(file);
@@ -113,8 +118,9 @@ export function ExportDialog() {
     }
   };
 
-  const outW = image.w * scale * (kind === "sheet" ? (vertical ? lines : along) : 1);
-  const outH = image.h * scale * (kind === "sheet" ? (vertical ? along : lines) : 1);
+  const { w: outW, h: outH } = kind === "sheet"
+    ? sheetLayout({ w: image.w, h: image.h, scale, count: n, columns: perLine, vertical })
+    : { w: image.w * scale, h: image.h * scale };
 
   if (done) return <Exported file={done} onBack={() => setDone(null)} onClose={() => set({ exportOpen: false })} />;
 
@@ -180,6 +186,16 @@ export function ExportDialog() {
                 ]}
               />
             </Row>
+            <Row label="Files">
+              <Segmented label="Sheet files"
+                value={data ? 1 : 0}
+                onChange={(v) => setData(v === 1)}
+                options={[
+                  { value: 0, label: "PNG" },
+                  { value: 1, label: "PNG + JSON", title: "Where each frame is and how long it shows, in Aseprite's JSON format" },
+                ]}
+              />
+            </Row>
           </div>
         )}
         {kind !== "project" && (
@@ -203,9 +219,9 @@ export function ExportDialog() {
           <ClipboardIcon size={14} /> Copy current frame
         </Button>
         <Button variant="solid" onClick={run} disabled={busy} className="min-w-32">
-          {busy ? <span className="tabular-nums" aria-live="polite">{progress}… {kind === "gif" ? "GIF" : kind === "sheet" ? "PNG" : kind === "zip" ? "ZIP" : kind === "aseprite" ? "Aseprite" : "project"}{kind !== "project" && kind !== "aseprite" ? ` ${outW}×${outH}` : ""}</span> : (
+          {busy ? <span className="tabular-nums" aria-live="polite">{progress}… {kind === "gif" ? "GIF" : zipped ? "ZIP" : kind === "sheet" ? "PNG" : kind === "aseprite" ? "Aseprite" : "project"}{kind !== "project" && kind !== "aseprite" ? ` ${outW}×${outH}` : ""}</span> : (
             <>
-              <DownloadIcon size={14} /> Export {kind === "gif" ? "GIF" : kind === "sheet" ? "PNG" : kind === "zip" ? "ZIP" : kind === "aseprite" ? "Aseprite" : "project"}
+              <DownloadIcon size={14} /> Export {kind === "gif" ? "GIF" : zipped ? "ZIP" : kind === "sheet" ? "PNG" : kind === "aseprite" ? "Aseprite" : "project"}
             </>
           )}
         </Button>
